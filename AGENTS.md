@@ -30,26 +30,6 @@ Windows 用户需自行安装 WSL，在 WSL 内使用 Linux x64 发行包。
 - `docs/architecture.md`：模块职责、目标依赖图和修改要求。
 - `docs/ci-scope.md`：文档与产品验证范围。
 
-## 协作与安全
-
-必须采用多 Agent 协作。
-编排角色负责调度、方案、编码和会审。
-探索角色负责简单任务、探索、文档和重复任务。
-终审角色只做交付前终审，审查最终方案和最终代码；纯文档任务审查最终文档。
-分配任务时明确文件或模块负责人。不得撤销其他 Agent 或用户的改动。
-
-安全审计限于模型层分析，排查业务与代码漏洞，并执行可预见的安全处理。
-保留必要的安全检查和错误边界。
-保留无关的未提交文件和本地资产。
-
-代码定位优先使用结构化代码搜索或符号工具。
-先定位符号，再追踪相关调用并读取源码核验。
-工具结果与源码不符时以源码为准。
-委派时传递证据、覆盖范围和未解问题。
-
-输出使用短句和常用词。同一概念使用同一名称。
-保留关键条件、例外和不确定性，删除套话和重复说明。
-
 ## 二次开发约束
 
 ### 模块与接口
@@ -96,80 +76,10 @@ Windows 用户需自行安装 WSL，在 WSL 内使用 Linux x64 发行包。
 - SpecGit 标记块由 init/setup 管理。手工项目约束放在标记块之外。
   修改生成指导时更新对应源码、`runtime/assets/` 和测试，保持生成文本简短。
 
-## 工作与交付
-
-本仓库已有用户持续授权：产品变更应主动完成完整交付流程，再正式发布。
-Agent 自行创建或采用完整 Issue、创建或更新 PR/MR、准备版本、提交和推送、标记 ready、
-跟进 CI 与评审、原生合并、必要补关及正式发布，不在这些步骤之间重复索要授权。
-这不免除任何约束：发布前须完成适用验证与终审，确认当前 head 的必需检查成功、
-目标分支已合并且全部应关闭的关联 Issue 已关闭，再通过独立发布检查并回读产物。
-遇到失败或证据不足，先修复或补齐证据；不得跳过检查、弱化平台保护或用旧 head 的结果代替。
-用户当次明确的范围限制、暂停或不发布要求优先；只读审计和纯文档任务不触发产品发布。
-
-1. 加载 specgit-native Skill，读取 `.specgit.yaml`、共享 CLI 的 `--help` 和 `--schema`。
-2. Agent 主动用 `specgit issue --inspect` 查重，并在 commit/push 前完成 Issue checkpoint。
-   选择包含原因 / 范围 / 方案 / 验收的完整相关 Issue，保留其原生 ID。
-   较大目标主动组织 Milestone；每个 Issue 对应独立可验收目标，不按操作步骤拆 Issue。
-   普通编辑不设 checkpoint 门禁；只读审计不需要 Issue。纯文档同样需要 Issue + PR，只是验证采用下方短路径。
-3. 按范围实施和验证。提交使用 Conventional Commit 前缀并带 `Issue: #N` trailer，PR/MR 目标为 `main`。
-   使用[PR 模板](.github/PULL_REQUEST_TEMPLATE.md)，保留用户正文和全部关闭引用。
-4. Issue/PR 写入先做 `--dry-run`，机器输出使用 `--json`。
-   写入、ready、推送、合并、补关和发布须处于已有用户授权范围内。
-   会话授权在原范围内持续有效，不因流程进入下一步而重复询问。
-5. 用 `specgit pr --status` 和有界 `specgit watch` 获取当前证据。
-   退出码 0 只表示操作成功。交付完成须回读确认目标分支合并及全部关联 Issue 关闭。
-   不得弱化平台保护或跳过必需验证。合并不代表发布完成。
-
-已有 PR/MR 正文不同于拟写正文时，更新选项仅提供 dry-run 预览。
-在原生平台核对并发变化后编辑，再刷新 `pr --status`。
-恢复步骤见[原生参考](runtime/REFERENCE.md)和 specgit-native Skill。
-
-### Issue/PR 书写约定
-
-本仓库 `.specgit.yaml` 使用 `language: zh`、`validation.titles: true`、`validation.bodies: true`、`validation.labels: kind`。
-
-- Issue/PR 的标题和正文使用中文。标题校验为结构性检查：zh 标题须至少包含一个汉字，纯英文标题会被拒绝。
-  技术标识符、Conventional Commit 类型前缀、URL 和 `kind::<type>` 标签保持原文。
-- 标题使用目录中的 Conventional Commit 类型，如 `fix:`、`feat:`、`docs:`、`chore:`。
-- Issue 正文填写原因 / 范围 / 方案 / 验收；PR 正文填写原因 / 变更 / 证据 / 检查清单（内置模板章节）。
-- 标签只用一个与标题类型一致的 `kind::<type>`。省略 `--tags` 时自动推导；显式指定不一致的 kind 会被拒绝。
-- 不使用旧标签（`bug`、`chore`、`feature`、`docs`、`enhancement` 等）。
-
-`.specgit.yaml` 是本地文件，已被 Git 排除，不随仓库同步。新 clone 或新 worktree 先复用已有声明：
-`specgit init --config-file <已有 .specgit.yaml>`，或直接复制该文件后再运行 `specgit issue`。
-
-## 自举与项目集成
-
-所有仓库和 worktree 的操作共用一个用户级 SpecGit CLI。
-用 `command -v specgit` 定位，并用 `specgit --human --version` 确认版本。
-不得安装项目内的操作用 CLI。隔离构建和安装验证产物仅用于测试，不替换共享 PATH 入口。
-每个参与项目使用 `specgit init` 初始化。
-先读 `specgit setup --catalog --json`，再由 Agent 按实际环境选择接入。新项目 init 默认安装原生 Git guard；宿主 hooks 须显式选择。
-分别验证写入、宿主加载和实际效果；Agent 自行接入的宿主配置不属于 SpecGit 的受管资产。
-
-项目集成仅限项目级。setup 不安装全局宿主资产或全局观察状态。唯一的用户级资产是用户显式运行 `specgit skill --user` 安装的 Skill 文件，`specgit update` 只刷新已受管的该文件。
-项目 hooks 直接引用共享 CLI。官方 OpenCode 只安装项目指导和 Skill。
-`--opencode-claude-hooks` 仅用于支持该协议的自定义 OpenCode。
-安装记录不证明生效；须验证真实阻止行为与上下文交付。
-
-checkpoint 是所选 Issue 的本地记录，属于原分支和 worktree。
-独立工作使用独立 worktree，不移动或丢弃其他任务的 checkpoint。
-宿主 hooks 仅用 SessionStart 简述规则、PreToolUse 提供上下文和恢复提示，不拦普通编辑。
-Git guard 仅在已安装并实际运行的 commit/push 边界检查 checkpoint 和 `Issue: #N` trailer；不得用 `--no-verify` 绕过。真实失败由 Agent 根据工具结果处理。
-PostToolUse、Stop 和异步唤醒不再注册。自动观察不可用时，Agent 使用有界 watch/inbox。
-用户安装或启用 SpecGit 委托当前项目、当前任务所需流程。配置和安装记录不扩大任务范围。
-本地 init/setup 不证明交付完成；普通维护请求不自动扩大到产品发布。
-
-若 SpecGit 缺陷阻碍 Issue 选择，先记录命令、版本、退出码和诊断。
-在已有授权下，用认证的原生 gh/glab 查重并创建或认领完整 Issue，再回读 ID 和正文。
-可恢复时用该精确 ID 继续 SpecGit。
-仅当同一缺陷仍阻碍其关联修复时，才可记录单任务 checkpoint 例外，修复后恢复正常检查。
-不得全局禁用 guard，也不得绕过授权、平台保护、验证、评审、合并、关闭或发布要求。
-
 ## 验证要求
 
 SpecGit 对通用项目强烈建议行为变更采用 TDD、PR 后跟进 Actions/CI，不把它们设为通用门禁。
-本仓库仍执行以下明确约定的验证和发布检查；Agent 应自行修复可恢复失败并持续推进。
+本仓库仍执行以下明确约定的验证和发布检查。
 
 README、Wiki、普通文档和手工项目指导采用[文档短路径](docs/ci-scope.md#documentation-short-path)：
 评审相关内容，并运行 `node scripts/ci-metadata-check.mjs`。
@@ -198,8 +108,10 @@ PR 事件只运行 Linux 矩阵；main push、merge group、手动运行与 rele
 保留 Linux x64、macOS arm64 两平台的源码和已安装入口验证。
 `Required verification` 汇总适用检查；`SpecGit Acceptance` 要求其成功且 PR 已 ready、目标为 main。
 本地编译、旧 head 或其他平台的成功不替代当前 head 的适用验证。
+所有仓库和 worktree 共用一个用户级 SpecGit CLI，不安装项目内的操作用 CLI。
+隔离构建和安装验证产物仅用于测试，不替换共享 PATH 入口。
 
-发布是独立阶段，使用手动触发且仅面向 main 的签名 GitHub Release 流程；上述持续授权覆盖本仓库的该阶段。
+发布是独立阶段，使用手动触发且仅面向 main 的签名 GitHub Release 流程。
 发布验证与开发 CI 各有范围，不能互相替代。
 具体要求见[CI 范围](docs/ci-scope.md)和[原生发行流程](runtime/distribution/README.md)。
 
