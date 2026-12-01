@@ -79,14 +79,14 @@ test('native artifact retention never expands an unset path to the filesystem ro
   assert.match(upload.if, /env\.SPECGIT_NATIVE_INSTALLED != ''/);
 });
 
-test('CI native routes preserve owner and fork runner labels', () => {
+test('CI native routes use GitHub-hosted runners for all events', () => {
   const job = parse(workflow('ci.yml')).jobs.rust;
   assert.equal(job.if, "needs.changes.outputs.build == 'true'");
   assert.equal(job.strategy.matrix, '${{ fromJSON(needs.changes.outputs.rust_matrix) }}');
-  assert.equal(job['runs-on'], "${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(matrix.runs_on) || fromJSON(matrix.hosted_runs_on) }}");
-  assert.deepEqual(rustMatrixRows().map(row => [row.label, JSON.parse(row.runs_on), JSON.parse(row.hosted_runs_on)]), [
-    ['linux', ['self-hosted', 'Linux', 'X64', 'azure-f16'], ['ubuntu-24.04']],
-    ['macos', ['macos-15'], ['macos-15']],
+  assert.equal(job['runs-on'], '${{ matrix.os }}');
+  assert.deepEqual(rustMatrixRows().map(row => [row.label, row.os]), [
+    ['linux', 'ubuntu-24.04'],
+    ['macos', 'macos-15'],
   ]);
   const step = rustMatrixStep();
   assert.equal(step.env.EVENT_NAME, '${{ github.event_name }}');

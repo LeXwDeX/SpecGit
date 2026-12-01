@@ -10,13 +10,11 @@
 - CodeQL: GitHub-managed default setup; its repository setting selects the standard
   GitHub runner independently of these tracked workflow files.
 
-Runner routing depends on the event. On pull requests the Rust matrix runs Linux
-only. Pushes to main route Linux to the owner's self-hosted Azure runners and
-macOS to GitHub-hosted `macos-15` (ARM64); same-repository PRs use the same Linux
-route. Fork PRs use GitHub-hosted runners for the Linux job; merge groups and
-manual runs use GitHub-hosted runners for both platforms. Other CI jobs and
-release builds use GitHub-hosted runners. CodeQL routing is selected
-by its native repository setting, independently of these tracked workflow files.
-No v1 verifier or completion controller remains. GitHub owns native auto-merge
-and Issue closure. [CI scope](../../docs/ci-scope.md) is the only source for
-routing details.
+Runner routing uses GitHub-hosted runners across all events: `ubuntu-24.04` for
+Linux x64 and `macos-15` for macOS ARM64. On pull requests the Rust matrix runs
+Linux only; pushes to main, merge groups and manual runs execute both platforms.
+Other CI jobs and release builds also use GitHub-hosted runners. CodeQL routing
+is selected by its native repository setting, independently of these tracked
+workflow files. No v1 verifier or completion controller remains. GitHub owns
+native auto-merge and Issue closure. [CI scope](../../docs/ci-scope.md) is the
+only source for routing details.
