@@ -66,8 +66,8 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          linux='{"os":"ubuntu-24.04","label":"linux","target":"x86_64-unknown-linux-gnu","runs_on":"[\"self-hosted\",\"Linux\",\"X64\",\"azure-f16\"]","hosted_runs_on":"[\"ubuntu-24.04\"]"}'
-          macos='{"os":"macos-15","label":"macos","target":"aarch64-apple-darwin","runs_on":"[\"macos-15\"]","hosted_runs_on":"[\"macos-15\"]"}'
+          linux='{"os":"ubuntu-24.04","label":"linux","target":"x86_64-unknown-linux-gnu"}'
+          macos='{"os":"macos-15","label":"macos","target":"aarch64-apple-darwin"}'
           if [ "$EVENT_NAME" = "pull_request" ]; then
             printf 'rust_matrix={"include":[%s]}\n' "$linux" >> "$GITHUB_OUTPUT"
           else
@@ -94,8 +94,7 @@ jobs:
     name: Rust (${{ matrix.label }})
     needs: changes
     if: needs.changes.outputs.build == 'true'
-    # 可信事件用 Azure；fork PR 用 GitHub 托管 runner，不能让 fork 的代码上自托管机器。
-    runs-on: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(matrix.runs_on) || fromJSON(matrix.hosted_runs_on) }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
