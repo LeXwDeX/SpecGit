@@ -22,6 +22,11 @@ verification exemptions. Unknown paths require product verification.
 CI and security classification execute the classifier from the event's base commit,
 not the pull request checkout. Missing base evidence fails closed.
 
+Pull request CI and security checks do not run automatically on open, push or reopen.
+They run only when a PR is marked ready for review, or manually through
+`workflow_dispatch`. Push new commits to a draft PR to avoid CI, and trigger one
+full run when the task is complete.
+
 On `pull_request` events the Rust matrix runs Linux only; macOS does not run.
 Pushes to main, merge groups, manual runs and release builds keep both platform
 jobs: Linux x64 and macOS arm64. CI and release builds no longer run on Windows,
