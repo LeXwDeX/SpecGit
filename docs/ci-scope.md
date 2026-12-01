@@ -40,18 +40,13 @@ installed hosts against an isolated temporary project and reports `pass`, `fail`
 Skill or guidance assets, and read it as optional release evidence rather than a CI gate;
 a missing host is not a pass. See the [release checklist](../runtime/distribution/README.md#host-load-verification).
 
-For pushes to main, native CI routes Linux to the owner's self-hosted Azure
-runners; macOS uses GitHub-hosted `macos-15` ARM64.
-Same-repository PRs use the same Linux route. Fork PRs use GitHub-hosted
-runners for the Linux job; merge groups and manual runs use GitHub-hosted
-runners for both platforms. Other CI jobs and release builds use
-GitHub-hosted runners. This differs from the owner-runner-only decision in
-#528; a routing policy change needs owner review, not an implicit change here.
-Dependabot PRs are same-repository PRs, so third-party crate `build.rs` code can
-execute on the owner's Linux machine, both during the PR and once the change
-reaches main.
-Review updates and runner isolation with that risk in mind.
-GitHub-managed CodeQL default setup is configured separately in security settings.
+All CI jobs (PRs, pushes to main, merge groups, and manual runs) and release
+builds use GitHub-hosted runners: `ubuntu-24.04` for Linux x64 and `macos-15`
+for macOS ARM64. This retires the earlier self-hosted Linux runner routing
+(including the owner-runner-only decision in #528) and avoids executing
+third-party `build.rs` code from Dependabot or PR branches on owner-managed
+machines. GitHub-managed CodeQL default setup is configured separately in
+security settings.
 The full native matrix covers Linux x64 and macOS arm64; PR runs
 execute only the Linux entry. Each platform job checks Rust formatting and lint,
 compiles and runs every source test, verifies native distribution tooling,
