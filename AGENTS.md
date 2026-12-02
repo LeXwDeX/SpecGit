@@ -115,6 +115,15 @@ PR 事件只运行 Linux 矩阵；main push、merge group、手动运行与 rele
 发布验证与开发 CI 各有范围，不能互相替代。
 具体要求见[CI 范围](docs/ci-scope.md)和[原生发行流程](runtime/distribution/README.md)。
 
+### PR 的 CI 触发与完成判定
+
+- 打开 PR 和推送新提交不触发 CI；CI 由 `ready_for_review`、main push、merge group 和手动运行触发。
+- PR 一律先开草稿。实现与本地验证完成后执行 `gh pr ready <N>`，由 `ready_for_review` 跑一次完整 CI。
+- 不用 `workflow_dispatch` 代替：手动运行的结果不计入 PR 的必需检查 `SpecGit Acceptance`，PR 会一直是 `BLOCKED`。
+- 已是 ready 的 PR 需要重跑时，先 `gh pr ready <N> --undo`，再 `gh pr ready <N>`。
+- 交付完成以 `gh pr view <N> --json mergeStateStatus` 为准：只有 `CLEAN` 才算完成，或者只差人工评审。
+  CI 通过或者没收到失败通知，都不算完成。
+
 
 
 <!-- specgit:project:v2:start -->
