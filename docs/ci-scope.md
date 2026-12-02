@@ -10,7 +10,15 @@ The short path only shortens verification. Documentation changes still need a
 selected Issue and a PR. For README, Wiki, ordinary docs and manual project
 guidance, review the relevant content and run `node scripts/ci-metadata-check.mjs`. Install locked Node tooling
 with `pnpm install --frozen-lockfile --ignore-scripts` if needed. No Rust rebuild
-is required for a documentation-only change. Executable workflows, shipped
+is required for a documentation-only change.
+
+The static GitHub Pages sources under `site/` also take the short path: they are
+neither compiled nor shipped with the runtime. Their contract tests in
+`scripts/tests/site.test.mjs` run in `Native repository contracts`, which runs on
+every change, so locally run `node --test scripts/tests/site.test.mjs` as well.
+The site tests and `.github/workflows/pages.yml` themselves remain product inputs.
+
+Executable workflows, shipped
 runtime references, schemas, templates and scripts are product inputs even when
 they use Markdown. Preserve unrelated dirty files.
 
@@ -23,9 +31,19 @@ CI and security classification execute the classifier from the event's base comm
 not the pull request checkout. Missing base evidence fails closed.
 
 Pull request CI and security checks do not run automatically on open, push or reopen.
-They run only when a PR is marked ready for review, or manually through
-`workflow_dispatch`. Push new commits to a draft PR to avoid CI, and trigger one
-full run when the task is complete.
+On a PR they run only when it is marked ready for review. Open every PR as a draft,
+push new commits while it is a draft, and run `gh pr ready <N>` once when the task
+is complete. To re-run CI on a PR that is already ready, toggle it:
+`gh pr ready <N> --undo`, then `gh pr ready <N>`.
+
+A manual `workflow_dispatch` run on the PR branch does not satisfy the PR's
+required `SpecGit Acceptance` check. It runs on the same commit, but GitHub does
+not include its results in the PR's status check rollup, so the PR stays `BLOCKED`
+even when every manual job passes. A manual run also always performs the full
+two-platform build, whatever the diff. Use it for full verification of main or a
+branch, not for PR acceptance. The PR is done only when
+`gh pr view <N> --json mergeStateStatus` reports `CLEAN`, or only human review is
+missing; a green run or a missing failure notification is not completion.
 
 On `pull_request` events the Rust matrix runs Linux only; macOS does not run.
 Pushes to main, merge groups, manual runs and release builds keep both platform

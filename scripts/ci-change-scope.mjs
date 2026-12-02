@@ -24,7 +24,9 @@ const LOCAL_STATE = /^(?:\.local\/|\.pnpm-store\/|node_modules\/|dist\/|coverage
 function metadataPath(file) {
   if (/[\\\p{Cc}]/u.test(file) || file.startsWith('/')
     || file.split('/').some((part) => part === '.' || part === '..' || part === '')) return false;
-  return METADATA_FILES.has(file) || /^docs\/.+\.md$/.test(file)
+  // site/ is the static Pages source: never compiled or shipped. Its Node
+  // contract tests and the Pages workflow stay product inputs.
+  return METADATA_FILES.has(file) || /^docs\/.+\.md$/.test(file) || /^site\/./.test(file)
     || /^\.github\/ISSUE_TEMPLATE\/[^/]+\.(?:md|ya?ml)$/.test(file)
     || file === '.github/PULL_REQUEST_TEMPLATE.md';
 }
