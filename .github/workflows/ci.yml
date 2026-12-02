@@ -6,8 +6,10 @@ on:
     # PR CI does not run automatically on open or push. A draft PR fails the
     # verdict (pr_draft), so only the draft→ready transition runs it: these
     # runs are the required checks the acceptance gate freshness-bounds
-    # (#316). After pushing to a ready PR, re-run via workflow_dispatch or
-    # a ready toggle. Listing types replaces the defaults.
+    # (#316). After pushing to a ready PR, re-run with a ready toggle
+    # (`gh pr ready <N> --undo`, then `gh pr ready <N>`): workflow_dispatch
+    # results do not count toward the PR's required checks. Listing types
+    # replaces the defaults.
     types: [ready_for_review]
   merge_group:
     branches: [main]
