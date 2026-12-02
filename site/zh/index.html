@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#08090b">
 <title>SpecGit — 用原生 Issue 拆解规格，让 Agent 交付有据可查</title>
 <meta name="description" content="SpecGit 是面向 GitHub 与 GitLab 的 Rust 原生 Agent 交付工具：把复杂目标拆成可验证的 Issue 规格，门禁绑定每次提交，汇聚并行 worktree 至原生 PR/MR，并以平台实时状态验证完工。">
 <link rel="stylesheet" href="../assets/style.css">
@@ -10,25 +12,18 @@
 <link rel="alternate" hreflang="zh-Hans" href="./">
 </head>
 <body>
-<input class="sr-only" type="radio" name="site-theme" id="theme-auto" checked>
-<input class="sr-only" type="radio" name="site-theme" id="theme-light">
-<input class="sr-only" type="radio" name="site-theme" id="theme-dark">
-
 <header class="site-header">
   <div class="wrap header-inner">
-    <div class="brand-group">
-      <a class="brand" href="./" aria-label="SpecGit 首页">
-        <svg viewBox="0 0 28 28" fill="none" aria-hidden="true">
-          <rect x="1.5" y="1.5" width="25" height="25" rx="6" fill="var(--accent)" stroke="var(--accent)"/>
-          <circle cx="9.5" cy="9.5" r="2.2" fill="var(--on-accent)"/>
-          <circle cx="9.5" cy="18.5" r="2.2" fill="var(--on-accent)"/>
-          <circle cx="18.5" cy="14" r="2.2" fill="var(--on-accent)"/>
-          <path d="M9.5 11.7v4.6M11.6 10.2l4.8 2.8M11.6 17.8l4.8-2.8" stroke="var(--on-accent)" stroke-width="1.8" stroke-linecap="round"/>
-        </svg>
-        SpecGit
-      </a>
-      <span class="version-tag">v2.22.0</span>
-    </div>
+    <a class="brand" href="./" aria-label="SpecGit 首页">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+        <rect x="0.5" y="0.5" width="31" height="31" rx="8" class="logo-bg"/>
+        <path d="M9 9.5c5 0 6 6.5 12.5 6.5M9 22.5c5 0 6-6.5 12.5-6.5" class="logo-line"/>
+        <circle cx="9" cy="9.5" r="2.3" class="logo-dot"/>
+        <circle cx="9" cy="22.5" r="2.3" class="logo-dot"/>
+        <circle cx="22.5" cy="16" r="3.4" class="logo-node"/>
+      </svg>
+      <span>SpecGit</span>
+    </a>
 
     <nav class="header-nav" aria-label="主导航">
       <a href="#flow">流程图</a>
@@ -37,178 +32,155 @@
       <a href="#download">下载与文档</a>
     </nav>
 
-    <div class="header-controls">
-      <div class="theme-switch" role="group" aria-label="界面主题">
-        <label for="theme-auto">自动</label>
-        <label for="theme-light">纸白</label>
-        <label for="theme-dark">暗色</label>
-      </div>
-      <a class="lang-link" href="../" hreflang="en" lang="en">EN</a>
-      <a class="repo-link" href="https://github.com/LeXwDeX/SpecGit">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/></svg>
-        GitHub
+    <div class="header-actions">
+      <a class="lang-link" href="../" hreflang="en" lang="en">English</a>
+      <a class="gh-link" href="https://github.com/LeXwDeX/SpecGit">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
+        <span>GitHub</span>
       </a>
     </div>
   </div>
 </header>
 
 <main>
-  <section class="hero" id="flow">
-    <div class="wrap">
-      <div class="hero-head">
-        <h1>SpecGit</h1>
-        <p class="lead">面向 GitHub 与 GitLab 的 Rust 原生 Agent 交付工具。把大目标拆成独立 Issue 规格，门禁绑定每次提交，汇聚 PR 并以平台实时状态验证完工。</p>
-        <div class="cta-row">
-          <a class="btn btn-primary" href="#install">让 Agent 一键安装</a>
-          <a class="btn" href="https://github.com/LeXwDeX/SpecGit/releases/latest">下载签名版</a>
-          <a class="btn" href="https://github.com/LeXwDeX/SpecGit/blob/main/README.md">README</a>
-        </div>
+  <section class="hero">
+    <div class="beam" aria-hidden="true"></div>
+    <div class="wrap hero-inner">
+      <a class="release-pill" href="https://github.com/LeXwDeX/SpecGit/releases/latest">
+        <span class="pill-dot" aria-hidden="true"></span>
+        v2.22.0 · 签名原生发行版
+        <span class="pill-arrow" aria-hidden="true">→</span>
+      </a>
+      <h1>输入规格，<br><span>输出可验证的合并。</span></h1>
+      <p class="lead">把目标拆成可验证的原生 Issue 规格，用本地 Git 门禁绑定每次提交，再把并行 worktree 汇聚成经平台核验的 GitHub 与 GitLab 合并。</p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="#install">让 Agent 一键安装</a>
+        <a class="btn btn-ghost" href="https://github.com/LeXwDeX/SpecGit/releases/latest">下载签名版</a>
+        <a class="btn btn-link" href="https://github.com/LeXwDeX/SpecGit/blob/main/README.md">阅读 README <span aria-hidden="true">→</span></a>
       </div>
+    </div>
 
-      <div class="flow-board" role="region" aria-label="SpecGit 端到端交付流程图">
-        <div class="flow-board-top">
-          <span class="flow-board-title">端到端交付流程（Rust CLI + 原生 Git 门禁 + GitHub / GitLab）</span>
-          <div class="flow-legend">
-            <span>宿主中立</span>
-            <span>零守护进程</span>
-            <span>平台掌管合并与关单</span>
-          </div>
+    <div class="wrap" id="flow">
+      <figure class="flow-panel">
+        <div class="panel-bar">
+          <span class="panel-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="panel-title">端到端规格交付</span>
+          <span class="panel-meta">Rust CLI · 原生 Git 门禁 · GitHub / GitLab</span>
         </div>
-        <div class="flow-scroll">
-          <svg class="flow-svg" viewBox="0 0 1060 264" role="img" aria-label="流程图：Milestone 经 WHY 查重拆解为 Issue 21、22、24；21 与 22 在 worktree-a 绑定 checkpoint 与门禁后汇聚进入 PR 42；平台回读目标分支合并与原生关单后确认交付">
-            <rect class="fn-box-info" x="12" y="72" width="176" height="114" rx="10"/>
-            <text class="fn-step" x="26" y="96">01 · 目标容器</text>
-            <text class="fn-title" x="26" y="121">Milestone v2.22</text>
-            <text class="fn-sub" x="26" y="145">按结果定义范围</text>
-            <text class="fn-sub" x="26" y="166">不按琐碎步骤硬拆</text>
 
-            <path class="fn-line" d="M188 129 H222"/>
+        <ol class="pipeline">
+          <li class="stage">
+            <span class="stage-n">01 · 目标</span>
+            <h3>Milestone v2.22</h3>
+            <p>按结果定义范围与验收标准。</p>
+          </li>
 
-            <rect class="fn-box" x="222" y="14" width="236" height="40" rx="8"/>
-            <text class="fn-mono" x="236" y="39">issue --inspect · WHY 查重</text>
-            <line class="fn-line" x1="340" y1="54" x2="340" y2="72" stroke-dasharray="3 3"/>
+          <li class="stage stage-wide">
+            <span class="stage-n">02 · 拆分</span>
+            <h3><code>issue --inspect</code></h3>
+            <p class="stage-note">建单前先对 WHY 查重。</p>
+            <ul class="chips">
+              <li class="chip chip-hot"><b>#21</b> feat(spec)<small>Why / Scope / Approach / 验收</small></li>
+              <li class="chip chip-hot"><b>#22</b> feat(guard)<small>依赖 #21 · trailer 规则</small></li>
+              <li class="chip"><b>#24</b> fix(watch)<small>单 PR 放不下 → 独立拆分</small></li>
+            </ul>
+          </li>
 
-            <rect class="fn-box-accent" x="222" y="72" width="236" height="52" rx="8"/>
-            <text class="fn-mono" x="236" y="94">Issue #21 · feat(spec)</text>
-            <text class="fn-sub" x="236" y="113">Why / Scope / Approach / 验收</text>
+          <li class="stage">
+            <span class="stage-n">03 · 本地门禁</span>
+            <h3>Checkpoint 与 Guard</h3>
+            <p><span class="mono">worktree-a</span>：#21, #22</p>
+            <p class="accent mono">校验 Issue: #21 trailer</p>
+            <p class="dim"><span class="mono">worktree-b</span> 独立隔离，私有 checkpoint</p>
+          </li>
 
-            <rect class="fn-box-accent" x="222" y="134" width="236" height="52" rx="8"/>
-            <text class="fn-mono" x="236" y="156">Issue #22 · feat(guard)</text>
-            <text class="fn-sub" x="236" y="175">依赖 #21 · 提交门禁与账本</text>
+          <li class="stage">
+            <span class="stage-n">04 · 汇聚交付</span>
+            <h3>原生 PR #42</h3>
+            <p>关闭 #21, #22</p>
+            <p class="dim">watch 观察 CI 与评审</p>
+          </li>
 
-            <rect class="fn-box" x="222" y="196" width="236" height="52" rx="8"/>
-            <text class="fn-mono" x="236" y="218">Issue #24 · fix(watch)</text>
-            <text class="fn-sub" x="236" y="237">单 PR 放不下 -&gt; 独立拆分</text>
+          <li class="stage stage-ok">
+            <span class="stage-n">05 · 平台核验</span>
+            <h3>已验证交付</h3>
+            <p>main 已合并</p>
+            <p>#21、#22 已关闭</p>
+          </li>
+        </ol>
 
-            <path class="fn-line-accent" d="M458 98 H478 V160 H458 M478 129 H496"/>
-            <path class="fn-line" d="M458 222 H496"/>
-
-            <rect class="fn-box-main" x="496" y="72" width="180" height="114" rx="10"/>
-            <text class="fn-step" x="510" y="96">03 · 本地门禁</text>
-            <text class="fn-title" x="510" y="121">Checkpoint + Guard</text>
-            <text class="fn-sub" x="510" y="145">worktree-a：#21, #22</text>
-            <text class="fn-accent" x="510" y="166">校验 Issue: #21</text>
-
-            <rect class="fn-box" x="496" y="196" width="180" height="52" rx="8"/>
-            <text class="fn-mono" x="510" y="218">worktree-b（独立）</text>
-            <text class="fn-sub" x="510" y="237">私有 checkpoint 隔离</text>
-
-            <path class="fn-line-accent" d="M676 129 H712"/>
-
-            <rect class="fn-box-main" x="712" y="72" width="152" height="114" rx="10"/>
-            <text class="fn-step" x="726" y="96">04 · 汇聚交付</text>
-            <text class="fn-title" x="726" y="121">原生 PR #42</text>
-            <text class="fn-sub" x="726" y="145">关闭 #21, #22</text>
-            <text class="fn-sub" x="726" y="166">watch 观察 CI/评审</text>
-
-            <path class="fn-line-ok" d="M864 129 H898"/>
-
-            <rect class="fn-box-ok" x="898" y="72" width="150" height="114" rx="10"/>
-            <text class="fn-step" x="912" y="96">05 · 平台核验</text>
-            <text class="fn-ok" x="912" y="121">已验证交付</text>
-            <text class="fn-sub" x="912" y="145">main 已合并</text>
-            <text class="fn-sub" x="912" y="166">#21 #22 原生关闭</text>
-          </svg>
-        </div>
-      </div>
+        <figcaption class="principles">
+          <span>宿主中立</span>
+          <span>零守护进程</span>
+          <span>平台掌管合并与关单</span>
+        </figcaption>
+      </figure>
     </div>
   </section>
 
-  <section id="capabilities">
+  <section class="section" id="capabilities">
     <div class="wrap">
-      <h2>四大核心能力</h2>
-      <p class="section-sub">把规则放进原生 CLI 与 Git 门禁，而不是脆弱的提示词里。</p>
+      <header class="section-head">
+        <p class="eyebrow">核心能力</p>
+        <h2>为编码 Agent 的<wbr>真实交付方式而建。</h2>
+        <p class="section-sub">四个原生原语，用可验证的仓库状态取代临时拼凑的提示词。</p>
+      </header>
 
       <div class="cap-grid">
-        <article class="cap-item">
-          <div class="cap-top">
-            <h3>Milestone 拆多 Issue Spec</h3>
-            <span class="cap-tag">specgit issue</span>
-          </div>
-          <p>按可独立验收结果与依赖拆分规格账本，<code>--inspect</code> 在建单前对 WHY 查重。</p>
-          <pre><code>specgit issue "feat(dag): 拆解多 Issue 规格" --inspect --json</code></pre>
+        <article class="cap">
+          <span class="cap-tag">specgit issue</span>
+          <h3>Milestone 拆多 Issue Spec</h3>
+          <p>按可独立验收的结果与依赖拆分大目标，不拆琐碎步骤。<code>--inspect</code> 在建单前对 WHY 查重。</p>
+          <pre class="cmd"><code>specgit issue "feat(dag): split milestone" <span class="nw">--inspect</span> <span class="nw">--json</span></code></pre>
         </article>
 
-        <article class="cap-item">
-          <div class="cap-top">
-            <h3>多 Issue 汇聚与并行 Worktree</h3>
-            <span class="cap-tag">specgit pr</span>
-          </div>
-          <p>一分支绑定多单、多 worktree 并行隔离开发，无损汇聚至同一个原生 PR/MR。</p>
-          <pre><code>specgit issue 21 22 --branch feat/batch &amp;&amp; specgit pr --ready</code></pre>
+        <article class="cap">
+          <span class="cap-tag">specgit pr</span>
+          <h3>多 Issue 汇聚与并行 Worktree</h3>
+          <p>一分支绑定多单，多个 Agent 在隔离 worktree 中并行开发，再把所选 Issue 汇聚至同一个原生 PR/MR。</p>
+          <pre class="cmd"><code>specgit issue 21 22 <span class="nw">--branch</span> feat/batch &amp;&amp; specgit pr <span class="nw">--ready</span></code></pre>
         </article>
 
-        <article class="cap-item">
-          <div class="cap-top">
-            <h3>本地 Checkpoint 与 Git Guard</h3>
-            <span class="cap-tag">specgit guard</span>
-          </div>
-          <p>日常编辑零打扰；commit/push 硬核校验分支绑定、<code>Issue: #N</code> trailer 与本地资产隔离。</p>
-          <pre><code>git commit -m "feat: add guard" --trailer "Issue: #22"</code></pre>
+        <article class="cap">
+          <span class="cap-tag">specgit guard</span>
+          <h3>本地 Checkpoint 与 Git Guard</h3>
+          <p>日常读取与编辑零打扰；pre-commit 与 pre-push 校验分支 checkpoint、<code>Issue: #N</code> trailer 与本地资产隔离。</p>
+          <pre class="cmd"><code>git commit -m "feat: add guard" <span class="nw">--trailer</span> "Issue: #22"</code></pre>
         </article>
 
-        <article class="cap-item">
-          <div class="cap-top">
-            <h3>平台实时回读，绝不轻信退出码 0</h3>
-            <span class="cap-tag">specgit watch</span>
-          </div>
-          <p>有界观察 CI 与评审；仅当目标分支已合并且每个所选 Issue 原生关闭，才确认交付。</p>
-          <pre><code>specgit watch --request 42 --session s1 --goal lifecycle --json</code></pre>
+        <article class="cap">
+          <span class="cap-tag">specgit watch</span>
+          <h3>平台实时回读，绝不轻信退出码 0</h3>
+          <p>有界观察 CI 与评审，无需守护进程；仅当回读到目标分支已合并、原生 Issue 已关闭，才确认交付。</p>
+          <pre class="cmd"><code>specgit watch <span class="nw">--request</span> 42 <span class="nw">--session</span> s1 <span class="nw">--goal</span> lifecycle <span class="nw">--json</span></code></pre>
         </article>
       </div>
     </div>
   </section>
 
-  <section id="install">
+  <section class="section" id="install">
     <div class="wrap">
-      <h2>30 秒上手</h2>
-      <p class="section-sub">单个用户级 Rust 可执行文件服务所有仓库，无需 Node.js、npm 或 Rust 环境。</p>
+      <header class="section-head">
+        <p class="eyebrow">安装</p>
+        <h2>30 秒上手。</h2>
+        <p class="section-sub">单个用户级 Rust 可执行文件服务所有仓库，无需 Node.js、npm 或 Rust 环境。</p>
+      </header>
 
-      <div class="start-grid">
-        <div class="box">
-          <div class="box-head">
-            <h3>1. 粘贴给你的编码 Agent</h3>
-            <span class="box-hint">点击代码块全选复制</span>
+      <div class="install-grid">
+        <div class="step">
+          <div class="step-head">
+            <span class="step-n">1</span>
+            <h3>粘贴给你的编码 Agent</h3>
           </div>
-          <p>按 <a href="https://github.com/LeXwDeX/SpecGit/blob/main/docs/agent-install.md">Agent 安装指南</a> 自动下载、核验 Cosign 签名与 SHA-256 并初始化项目。</p>
-          <pre class="prompt-pre"><code>Read https://raw.githubusercontent.com/LeXwDeX/SpecGit/main/docs/agent-install.md
-and follow it to install or update the shared native CLI on this machine, then
-initialize this repository. Use the latest stable signed GitHub Release and verify
-its signature and SHA-256. In this project, `setup` installs the shared Skill and
-guidance baseline without host hooks; add `--hook-purpose guard` or `context` only
-when the active host supports that integration and the task needs it. When native
-capability is unsupported or unknown and an operating choice is required, use manual
-observation; it records `native_auto_merge=false`. Preserve an explicit true preference
-unless the current task delegates a necessary change.
-Installation and enablement delegate the SpecGit workflow required for this project
-and task; carry it through without asking again at each step. Finish the installation
-and verification rather than only giving commands to run.</code></pre>
+          <p>按 <a href="https://github.com/LeXwDeX/SpecGit/blob/main/docs/agent-install.md">Agent 安装指南</a> 自动下载，核验 Cosign 签名与 SHA-256，并初始化项目。</p>
+          <pre class="prompt"><code>Read https://raw.githubusercontent.com/LeXwDeX/SpecGit/main/docs/agent-install.md and follow it to install or update the shared native CLI on this machine, then initialize this repository. Use the latest stable signed GitHub Release and verify its signature and SHA-256. In this project, `setup` installs the shared Skill and guidance baseline without host hooks; add `--hook-purpose guard` or `context` only when the active host supports that integration and the task needs it. When native capability is unsupported or unknown and an operating choice is required, use manual observation; it records `native_auto_merge=false`. Preserve an explicit true preference unless the current task delegates a necessary change.
+Installation and enablement delegate the SpecGit workflow required for this project and task; carry it through without asking again at each step. Finish the installation and verification rather than only giving commands to run.</code></pre>
         </div>
 
-        <div class="box">
-          <div class="box-head">
-            <h3>2. 按需接入宿主（可选）</h3>
-            <span class="box-hint">零宿主配置也可完整使用</span>
+        <div class="step">
+          <div class="step-head">
+            <span class="step-n">2</span>
+            <h3>按需接入宿主 <small>可选 · 零宿主配置也可完整使用</small></h3>
           </div>
 
           <input class="sr-only" type="radio" name="host-tab" id="h-claude" checked>
@@ -216,138 +188,117 @@ and verification rather than only giving commands to run.</code></pre>
           <input class="sr-only" type="radio" name="host-tab" id="h-opencode">
           <input class="sr-only" type="radio" name="host-tab" id="h-generic">
 
-          <div class="host-tabs" role="tablist" aria-label="选择编码宿主">
+          <div class="tabs" role="group" aria-label="选择编码宿主">
             <label for="h-claude">Claude Code</label>
             <label for="h-codex">Codex</label>
             <label for="h-opencode">OpenCode</label>
             <label for="h-generic">Generic / Pi</label>
           </div>
 
-          <div class="host-panel hp-claude">
+          <div class="tab-panel tp-claude">
             <p>复用已有 <code>CLAUDE.md</code> 或共享 <code>AGENTS.md</code>，可选上下文 hooks 与只读白名单。</p>
-            <pre><code>specgit setup --agent claude --dry-run --json
-specgit setup --agent claude --json
-specgit setup --agent claude --readonly-permissions --json</code></pre>
+            <pre class="cmd"><code>specgit setup <span class="nw">--agent claude</span> <span class="nw">--dry-run</span> <span class="nw">--json</span>
+specgit setup <span class="nw">--agent claude</span> <span class="nw">--json</span>
+specgit setup <span class="nw">--agent claude</span> <span class="nw">--readonly-permissions</span> <span class="nw">--json</span></code></pre>
           </div>
-
-          <div class="host-panel hp-codex">
+          <div class="tab-panel tp-codex">
             <p>写入规范 <code>.agents</code> Skill 与可选 <code>.codex/hooks.json</code>（需在 <code>/hooks</code> 信任）。</p>
-            <pre><code>specgit setup --agent codex --hook-purpose context --dry-run --json
-specgit setup --agent codex --hook-purpose context --json</code></pre>
+            <pre class="cmd"><code>specgit setup <span class="nw">--agent codex</span> <span class="nw">--hook-purpose</span> context <span class="nw">--dry-run</span> <span class="nw">--json</span>
+specgit setup <span class="nw">--agent codex</span> <span class="nw">--hook-purpose</span> context <span class="nw">--json</span></code></pre>
           </div>
-
-          <div class="host-panel hp-opencode">
+          <div class="tab-panel tp-opencode">
             <p>官方版写入项目指导与 <code>.agents</code> Skill；自定义 fork 可显式加 <code>--opencode-claude-hooks</code>。</p>
-            <pre><code>specgit setup --agent opencode --dry-run --json
-specgit setup --agent opencode --json</code></pre>
+            <pre class="cmd"><code>specgit setup <span class="nw">--agent opencode</span> <span class="nw">--dry-run</span> <span class="nw">--json</span>
+specgit setup <span class="nw">--agent opencode</span> <span class="nw">--json</span></code></pre>
           </div>
-
-          <div class="host-panel hp-generic">
+          <div class="tab-panel tp-generic">
             <p>生成标准项目指导与 <code>.agents/skills/specgit-native/SKILL.md</code>，配合原生 Git 门禁。</p>
-            <pre><code>specgit setup --agent generic --dry-run --json
-specgit setup --agent generic --json</code></pre>
+            <pre class="cmd"><code>specgit setup <span class="nw">--agent generic</span> <span class="nw">--dry-run</span> <span class="nw">--json</span>
+specgit setup <span class="nw">--agent generic</span> <span class="nw">--json</span></code></pre>
           </div>
         </div>
       </div>
 
-      <details class="matrix-details">
-        <summary>展开完整宿主支持矩阵（与 docs/supported-tools.md 同步）</summary>
-        <div class="matrix-body">
-          <div class="table-scroll" role="region" aria-label="宿主支持矩阵" tabindex="0">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">宿主</th>
-                  <th scope="col">指导入口</th>
-                  <th scope="col">Skill 发现</th>
-                  <th scope="col">上下文 hooks</th>
-                  <th scope="col">只读白名单</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td><code>generic</code> / Pi</td>
-                  <td><code>AGENTS.md</code></td>
-                  <td><code>.agents/skills/specgit-native/SKILL.md</code></td>
-                  <td>无</td>
-                  <td>declined</td>
-                </tr>
-                <tr>
-                  <td>Claude Code</td>
-                  <td>已有 <code>CLAUDE.md</code> 或共享 <code>AGENTS.md</code></td>
-                  <td><code>.agents</code> + <code>.claude/skills</code></td>
-                  <td><code>.claude/settings.json</code></td>
-                  <td><code>--readonly-permissions</code></td>
-                </tr>
-                <tr>
-                  <td>Codex</td>
-                  <td><code>AGENTS.md</code> / <code>AGENTS.override.md</code></td>
-                  <td><code>.agents/skills</code></td>
-                  <td><code>.codex/hooks.json</code>（<code>/hooks</code> 信任）</td>
-                  <td>declined</td>
-                </tr>
-                <tr>
-                  <td>OpenCode</td>
-                  <td><code>AGENTS.md</code></td>
-                  <td><code>.agents</code> / <code>.opencode</code> / <code>.claude</code></td>
-                  <td>官方无；fork 配 <code>--opencode-claude-hooks</code></td>
-                  <td>declined</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <p class="box-hint" style="margin:0.75rem 0 0">完整发现边界以 <a href="https://github.com/LeXwDeX/SpecGit/blob/main/docs/supported-tools.md#support-matrix">Supported coding agents</a> 为准。</p>
+      <details class="matrix">
+        <summary>宿主支持矩阵 <span>与 docs/supported-tools.md 同步</span></summary>
+        <div class="table-wrap" role="region" aria-label="宿主支持矩阵" tabindex="0">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">宿主</th>
+                <th scope="col">指导入口</th>
+                <th scope="col">Skill 发现</th>
+                <th scope="col">上下文 hooks</th>
+                <th scope="col">只读白名单</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>generic</code> / Pi</th>
+                <td><code>AGENTS.md</code></td>
+                <td><code>.agents/skills/specgit-native/SKILL.md</code></td>
+                <td>无</td>
+                <td>declined</td>
+              </tr>
+              <tr>
+                <th scope="row">Claude Code</th>
+                <td>已有 <code>CLAUDE.md</code> 或共享 <code>AGENTS.md</code></td>
+                <td><code>.agents</code> + <code>.claude/skills</code></td>
+                <td><code>.claude/settings.json</code></td>
+                <td><code>--readonly-permissions</code></td>
+              </tr>
+              <tr>
+                <th scope="row">Codex</th>
+                <td><code>AGENTS.md</code> / <code>AGENTS.override.md</code></td>
+                <td><code>.agents/skills</code></td>
+                <td><code>.codex/hooks.json</code>（<code>/hooks</code> 信任）</td>
+                <td>declined</td>
+              </tr>
+              <tr>
+                <th scope="row">OpenCode</th>
+                <td><code>AGENTS.md</code></td>
+                <td><code>.agents</code> / <code>.opencode</code> / <code>.claude</code></td>
+                <td>官方无；fork 配 <code>--opencode-claude-hooks</code></td>
+                <td>declined</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
+        <p class="matrix-note">完整发现边界以 <a href="https://github.com/LeXwDeX/SpecGit/blob/main/docs/supported-tools.md#support-matrix">Supported coding agents</a> 为准。</p>
       </details>
     </div>
   </section>
 
-  <section id="download">
-    <div class="wrap release-strip">
-      <div class="box">
-        <div class="box-head">
-          <h3>签名原生发行版</h3>
-          <span class="box-hint">Cosign + SHA-256</span>
-        </div>
+  <section class="section" id="download">
+    <div class="wrap release-grid">
+      <div class="release">
+        <p class="eyebrow">发行版</p>
+        <h2>签名、校验、原生。</h2>
         <p>仅通过 <a href="https://github.com/LeXwDeX/SpecGit/releases/latest">GitHub Releases</a> 发布，附带 <code>SHA256SUMS</code> 与 <code>SHA256SUMS.sigstore.json</code>。Windows 用户请在 WSL 内使用 Linux x64 包。</p>
-        <div class="artifact-pills">
-          <span class="artifact-pill">darwin-arm64.zip</span>
-          <span class="artifact-pill">linux-x64-gnu.zip</span>
-          <span class="artifact-pill">SHA256SUMS.sigstore.json</span>
-        </div>
+        <ul class="artifacts">
+          <li><span class="os">macOS</span><code>darwin-arm64.zip</code></li>
+          <li><span class="os">Linux</span><code>linux-x64-gnu.zip</code></li>
+          <li><span class="os">Cosign</span><code>SHA256SUMS.sigstore.json</code></li>
+        </ul>
       </div>
 
-      <div class="box">
-        <div class="box-head">
-          <h3>文档与 Wiki</h3>
-          <span class="box-hint">深入参考</span>
-        </div>
-        <div class="doc-links">
-          <a href="https://github.com/LeXwDeX/SpecGit/blob/main/README.md"><span>README</span><span>-&gt;</span></a>
-          <a href="https://github.com/LeXwDeX/SpecGit/blob/main/runtime/REFERENCE.md"><span>命令参考</span><span>-&gt;</span></a>
-          <a href="https://github.com/LeXwDeX/SpecGit/blob/main/docs/supported-tools.md#support-matrix"><span>宿主矩阵</span><span>-&gt;</span></a>
-          <a href="https://github.com/LeXwDeX/SpecGit/blob/main/docs/installation.md"><span>签名校验</span><span>-&gt;</span></a>
-          <a href="https://github.com/LeXwDeX/SpecGit/wiki"><span>英文 Wiki</span><span>-&gt;</span></a>
-          <a href="https://github.com/LeXwDeX/SpecGit/wiki/Home-zh"><span>中文 Wiki</span><span>-&gt;</span></a>
-        </div>
-      </div>
+      <nav class="docs" aria-label="文档">
+        <p class="eyebrow">文档</p>
+        <a href="https://github.com/LeXwDeX/SpecGit/blob/main/README.md">README<span aria-hidden="true">↗</span></a>
+        <a href="https://github.com/LeXwDeX/SpecGit/blob/main/runtime/REFERENCE.md">命令参考<span aria-hidden="true">↗</span></a>
+        <a href="https://github.com/LeXwDeX/SpecGit/blob/main/docs/supported-tools.md#support-matrix">宿主矩阵<span aria-hidden="true">↗</span></a>
+        <a href="https://github.com/LeXwDeX/SpecGit/blob/main/docs/installation.md">签名校验<span aria-hidden="true">↗</span></a>
+        <a href="https://github.com/LeXwDeX/SpecGit/wiki">英文 Wiki<span aria-hidden="true">↗</span></a>
+        <a href="https://github.com/LeXwDeX/SpecGit/wiki/Home-zh">中文 Wiki<span aria-hidden="true">↗</span></a>
+      </nav>
     </div>
   </section>
 </main>
 
 <footer class="site-footer">
   <div class="wrap footer-inner">
-    <span class="foot-brand">
-      <svg viewBox="0 0 28 28" fill="none" aria-hidden="true">
-        <rect x="1.5" y="1.5" width="25" height="25" rx="6" fill="var(--accent)" stroke="var(--accent)"/>
-        <circle cx="9.5" cy="9.5" r="2.2" fill="var(--on-accent)"/>
-        <circle cx="9.5" cy="18.5" r="2.2" fill="var(--on-accent)"/>
-        <circle cx="18.5" cy="14" r="2.2" fill="var(--on-accent)"/>
-        <path d="M9.5 11.7v4.6M11.6 10.2l4.8 2.8M11.6 17.8l4.8-2.8" stroke="var(--on-accent)" stroke-width="1.8" stroke-linecap="round"/>
-      </svg>
-      SpecGit
-    </span>
-    <p><a href="https://github.com/LeXwDeX/SpecGit/blob/main/LICENSE">MIT License</a> · 纯静态 HTML &amp; CSS，零脚本、零追踪、零第三方外链。</p>
+    <span class="foot-brand">SpecGit</span>
+    <p><a href="https://github.com/LeXwDeX/SpecGit/blob/main/LICENSE">MIT License</a> · 纯静态 HTML &amp; CSS，零脚本、零追踪。</p>
   </div>
 </footer>
 </body>
