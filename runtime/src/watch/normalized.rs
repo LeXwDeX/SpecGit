@@ -15,6 +15,8 @@ pub(super) struct Observation {
     pub retryable: bool,
     pub unknown_checks: bool,
     pub same_source_mismatch: bool,
+    /// Set for `review_feedback` only; see `projection::feedback_key`.
+    pub feedback_key: Option<String>,
 }
 
 pub(super) fn normalized(
@@ -35,6 +37,8 @@ pub(super) fn normalized(
         unknown_checks,
     } = classification::classify(assessment, context, goal, &revision);
     let next_step = actions::next_step(assessment, goal, request_id, &state);
+    let feedback_key = (state == EventState::ReviewFeedback)
+        .then(|| projection::feedback_key(assessment, &revision.head));
     Observation {
         revision,
         state,
@@ -43,6 +47,7 @@ pub(super) fn normalized(
         terminal,
         retryable,
         unknown_checks,
+        feedback_key,
         same_source_mismatch: request.is_some_and(|r| {
             evidence
                 .project_id

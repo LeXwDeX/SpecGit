@@ -136,6 +136,9 @@ pub struct Event {
     pub next_action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_step: Option<NextAction>,
+    /// Set on `review_feedback` events only: what an acknowledgement refers to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback_key: Option<String>,
     pub observed_at: u64,
     pub validated_at: u64,
     pub acknowledged_at: Option<u64>,
@@ -228,7 +231,8 @@ fn validate(state: &State, identity: &Identity) -> Result<(), Diagnostic> {
             known.head.len() > 128 || known.review.unresolved > known.review.total
         })
         || state.events.iter().any(|e| {
-            e.id.len() != 64
+            e.feedback_key.as_ref().is_some_and(|key| key.len() != 64)
+                || e.id.len() != 64
                 || e.fingerprint.len() != 64
                 || e.reason.len() > 4096
                 || e.next_action.len() > NEXT_ACTION_MAX_BYTES
@@ -243,6 +247,13 @@ fn validate(state: &State, identity: &Identity) -> Result<(), Diagnostic> {
     }
     Ok(())
 }
+/// What one observation asks the store to remember besides the event itself.
+pub struct Remembered {
+    /// Identifies the feedback a `review_feedback` event offers.
+    pub feedback_key: Option<String>,
+    /// The last successful review read; replaces the stored one, even by nothing.
+    pub known_review: Option<KnownReview>,
+}
 /// One observation to record. `known_review` is `None` to leave the remembered
 /// review counts alone and `Some` to replace them, including with nothing.
 struct Publication {
@@ -251,6 +262,7 @@ struct Publication {
     reason: String,
     next_action: String,
     next_step: Option<NextAction>,
+    feedback_key: Option<String>,
     known_review: Option<Option<KnownReview>>,
 }
 pub struct Store {
@@ -394,6 +406,7 @@ impl Store {
                 reason,
                 next_action,
                 next_step: None,
+                feedback_key: None,
                 known_review: None,
             },
             at,
@@ -405,7 +418,7 @@ impl Store {
         state: EventState,
         reason: String,
         next_step: NextAction,
-        known_review: Option<KnownReview>,
+        remembered: Remembered,
         at: u64,
     ) -> Result<State, Diagnostic> {
         self.publish_inner(
@@ -415,7 +428,8 @@ impl Store {
                 reason,
                 next_action: next_step.message.clone(),
                 next_step: Some(next_step),
-                known_review: Some(known_review),
+                feedback_key: remembered.feedback_key,
+                known_review: Some(remembered.known_review),
             },
             at,
         )
@@ -432,6 +446,7 @@ impl Store {
             reason,
             next_action,
             next_step,
+            feedback_key,
             known_review,
         } = publication;
         let fingerprint = assets::hash(
@@ -475,7 +490,8 @@ impl Store {
             // it as received instead of offering the same notice again. Because
             // it is acknowledged, a later event compacts it away.
             let received = state == EventState::ReviewFeedback
-                && s.acknowledged_feedback.as_deref() == Some(fingerprint.as_str());
+                && feedback_key.is_some()
+                && s.acknowledged_feedback == feedback_key;
             // A closed request ends this lifecycle: a reopened request with the
             // same threads is new feedback, not the state the Agent acknowledged.
             if state == EventState::ClosedUnmerged {
@@ -493,6 +509,7 @@ impl Store {
                 reason,
                 next_action,
                 next_step,
+                feedback_key,
                 observed_at: at,
                 validated_at: at,
                 acknowledged_at: received.then_some(at),
@@ -509,8 +526,11 @@ impl Store {
             event.acknowledged_at.get_or_insert(at);
             // Only the current notice describes the state a later watch compares
             // against; a late receipt for a superseded notice must not replace it.
-            if event.state == EventState::ReviewFeedback && !event.superseded {
-                s.acknowledged_feedback = Some(event.fingerprint.clone());
+            if event.state == EventState::ReviewFeedback
+                && !event.superseded
+                && event.feedback_key.is_some()
+            {
+                s.acknowledged_feedback = event.feedback_key.clone();
             }
             Ok(())
         })

@@ -558,6 +558,34 @@ fn an_acknowledged_review_event_no_longer_ends_a_lifecycle_watch() {
             json!([]),
             "{provider}: nothing pending after acknowledgement"
         );
+
+        // An unrelated fact changes the event fingerprint (the reason and the
+        // evidence digest carry auto-merge) but not what was acknowledged: the new
+        // event is recorded as received and is not offered again.
+        f.edit(|state| {
+            if provider == "github" {
+                state["requests"][0]["auto_merge"] =
+                    json!({"merge_method":"squash","enabled_by":{"id":99}});
+            } else {
+                state["requests"][0]["merge_when_pipeline_succeeds"] = json!(true);
+            }
+        });
+        let flipped = f.run(&watch("lifecycle"));
+        assert_eq!(
+            flipped["status"], "review_feedback",
+            "{provider}: {flipped}"
+        );
+        assert_eq!(flipped["evidence"]["events"], json!([]), "{provider}");
+        let (_, state) = stored(&f);
+        let last = state["events"].as_array().unwrap().last().unwrap().clone();
+        assert!(
+            last["reason"]
+                .as_str()
+                .unwrap()
+                .contains("native_auto_merge_registered"),
+            "{provider}: {last}"
+        );
+        assert!(!last["acknowledged_at"].is_null(), "{provider}: {last}");
     }
 }
 

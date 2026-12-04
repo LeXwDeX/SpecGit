@@ -721,7 +721,9 @@ above zero reports `review_feedback`. It ranks after `identity_changed`,
 by passing or still running checks. It is terminal, so `watch` returns, and it
 is an `attention` notice, until the Agent acknowledges it: after `inbox --ack
 <event-id>` of that event, a lifecycle `watch` that observes the same state
-(same head, counts, checks and reason) records it as already acknowledged, does
+(same request head and state, thread counts and checks outcome) records it as
+already acknowledged, even if an unrelated fact such as the auto-merge
+registration or a transient diagnostic changed the event reason, does
 not return for it and keeps polling until the counts, head or checks change,
 another state is reached or the deadline expires. A changed count, head or
 checks result is a new, unacknowledged event and returns once more. The memory
@@ -747,8 +749,8 @@ command refreshes `pr --status`. The event reason appends
 and the revision includes both counts, so a changed count or total publishes a
 new event while an unchanged one does not repeat. The watch state file gains two
 optional fields written only when needed, `known_review` (the last successful
-read for one head) and `acknowledged_feedback` (the fingerprint of the last
-acknowledged `review_feedback` event); the state version stays 2, and an older
+read for one head) and `acknowledged_feedback` (the key of the last acknowledged
+`review_feedback` event, also stored as its optional `feedback_key`); the state version stays 2, and an older
 CLI rejects a state that holds either field as a malformed subscription, so
 update the shared CLI first. When the count is unknown, the
 `review_or_merge_on_platform` message adds that unresolved threads could not be

@@ -2556,6 +2556,7 @@ fn repeated_pending_requires_live_revalidation_not_early_completion() {
         reason: "Local commits are ahead".into(),
         next_action: "push".into(),
         next_step: None,
+        feedback_key: None,
         observed_at: 2,
         validated_at: 4,
         acknowledged_at: None,

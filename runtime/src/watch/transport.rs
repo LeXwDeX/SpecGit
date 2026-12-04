@@ -238,7 +238,10 @@ pub(super) async fn subscribe(
             observation.state.clone(),
             observation.reason,
             observation.next_step,
-            known_review.clone(),
+            watch_store::Remembered {
+                feedback_key: observation.feedback_key,
+                known_review: known_review.clone(),
+            },
             watch_store::now(),
         )?;
         // Review feedback is terminal for the lifecycle goal only until the Agent
@@ -480,6 +483,7 @@ async fn current_observation(
                 retryable: false,
                 unknown_checks: false,
                 same_source_mismatch: false,
+                feedback_key: None,
             },
             None,
             false,
