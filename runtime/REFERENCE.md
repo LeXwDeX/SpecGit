@@ -724,7 +724,7 @@ is an `attention` notice, until the Agent acknowledges it: after `inbox --ack
 <event-id>` of that event, a lifecycle `watch` that observes the same state
 (same request head and state, thread counts and checks outcome) records it as
 already acknowledged, even if an unrelated fact such as the auto-merge
-registration or a transient diagnostic changed the event reason, does
+registration or a diagnostic of another optional read changed the event reason, does
 not return for it and keeps polling until the counts, head or checks change,
 another state is reached or the deadline expires. A changed count, head or
 checks result is a new, unacknowledged event and returns once more. The memory
