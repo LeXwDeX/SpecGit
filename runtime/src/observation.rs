@@ -143,18 +143,28 @@ impl Collected {
         }
         w.unchanged().await?;
         // Review threads change on their own, so a decision that rests on them
-        // is read twice like the checks. An unknown first read stays unknown.
-        if let Some(review) = self.review
-            && forge::review_threads(&w.reader, repo, &self.request).await? != review
-        {
-            return Err(changed());
+        // is read twice like the checks. An unknown first read stays unknown,
+        // and a failed readback makes the optional fact unknown instead of
+        // discarding the rest of the verified observation.
+        let mut review_unknown = false;
+        if let Some(review) = self.review {
+            match forge::review_threads(&w.reader, repo, &self.request).await {
+                Ok(fresh) if fresh != review => return Err(changed()),
+                Ok(_) => {}
+                Err(d) if d.code == Code::Cancelled => return Err(d),
+                Err(_) => review_unknown = true,
+            }
         }
         if let Some(checks) = &self.checks
             && forge::checks(&w.reader, repo, &self.request).await? != *checks
         {
             return Err(changed());
         }
-        Ok(self.assessment)
+        let mut assessment = self.assessment;
+        if review_unknown {
+            assessment.evidence.review = None;
+        }
+        Ok(assessment)
     }
 }
 pub(crate) async fn collect(

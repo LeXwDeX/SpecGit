@@ -405,6 +405,22 @@ fn threads_that_change_during_observation_are_not_published() {
 }
 
 #[test]
+fn a_failed_review_readback_is_unknown_not_a_failed_observation() {
+    for provider in ["github", "gitlab"] {
+        let f = fixture(provider);
+        set_threads(&f, provider, &MIXED);
+        // Collection reads the threads; the readback read fails.
+        f.edit(|s| {
+            s["review_edit"] = json!({"on_read":2,"changes":{"review_failure":"forbidden"}})
+        });
+        let observed = f.run(&status());
+        assert_eq!(observed["status"], "open", "{provider}: {observed}");
+        assert_eq!(observed["diagnostics"], json!([]), "{provider}: {observed}");
+        assert!(observed["evidence"].get("review").is_none(), "{observed}");
+    }
+}
+
+#[test]
 fn review_wire_names_round_trip() {
     assert_eq!(
         serde_json::to_value(EventState::ReviewFeedback).unwrap(),
