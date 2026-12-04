@@ -90,7 +90,7 @@ async fn observe(
         // gets. The guidance is outside the fingerprint, so no new event follows.
         append_bounded(
             &mut observation.next_step.message,
-            " The latest review thread read failed, so these counts come from an earlier read; check the threads on the platform.",
+            " The latest review thread read failed, so the review thread counts in this observation come from an earlier read; check the threads on the platform.",
             watch_store::NEXT_ACTION_MAX_BYTES,
         );
     }

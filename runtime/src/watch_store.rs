@@ -182,8 +182,8 @@ pub struct State {
     /// `feedback_key` of the last current `review_feedback` event that was
     /// acknowledged. An observation with the same key is the state the Agent
     /// already received, so it is recorded as acknowledged and does not end a
-    /// watch. Another review state, a known zero count or a settled request
-    /// clears it.
+    /// watch. A `review_feedback` observation with another key, a known zero
+    /// count or a settled request clears it; any other observation keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acknowledged_feedback: Option<String>,
 }
@@ -504,10 +504,11 @@ impl Store {
             let received = state == EventState::ReviewFeedback
                 && feedback_key.is_some()
                 && s.acknowledged_feedback == feedback_key;
-            // Any other review state ends the acknowledged one: other counts, no
-            // unresolved thread or a settled request. Threads that come back, or a
-            // reopened request, are new feedback and report again. An unknown
-            // count or an unrelated event such as `timed_out` keeps it.
+            // Any other review state ends the acknowledged one: a review_feedback
+            // state with another key, no unresolved thread or a settled request.
+            // Threads that come back, or a reopened request, are new feedback and
+            // report again. Any other observation keeps it: an unknown count,
+            // `timed_out`, or a `failed` check that outranks unresolved feedback.
             if !received && (forgets_feedback || state == EventState::ReviewFeedback) {
                 s.acknowledged_feedback = None;
             }

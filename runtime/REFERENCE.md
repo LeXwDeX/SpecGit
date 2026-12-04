@@ -730,10 +730,12 @@ another state is reached or the deadline expires. A changed count, head or
 checks result is a new, unacknowledged event and returns once more. The memory
 of the acknowledged state is kept in the subscription until the current
 `review_feedback` event is acknowledged again (a receipt for a superseded one
-does not replace it) or an observation reads another review state: other
-counts, head or checks, no unresolved thread, or the request merged or closed.
-An unknown count and an unrelated event keep it, so it survives a `timed_out`
-event and the next bounded `watch` does not return at once for threads that
+does not replace it) or an observation reads another review state: a
+`review_feedback` state with other counts, head or checks, no unresolved
+thread, or the request merged or closed. Any other observation keeps it: an
+unknown count, a `timed_out` event, or a state that outranks the feedback such
+as `failed` or `identity_changed` while threads stay unresolved. So it survives
+a `timed_out` event and the next bounded `watch` does not return at once for threads that
 still nobody resolved; threads that come back after they were resolved, and a
 request reopened after a watch observed it closed, report again. A close and
 reopen that no watch observed is not seen. The counts are the only review fact
