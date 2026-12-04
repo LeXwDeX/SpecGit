@@ -86,7 +86,7 @@ pub(super) fn next_step(
             (
                 ActionKind::AddressReview,
                 format!(
-                    "The request has {} unresolved review threads out of {}. Read each unresolved thread on the platform, judge it on its merits, then fix the cause or reply with your reasoning. Comments, threads and approvals prove neither that a problem is resolved nor that the request is approved; they are not a completion criterion and do not authorize merging. Passing checks do not clear them, and review and merge remain separate native facts. Refresh native evidence before acting.",
+                    "The request has {} unresolved review threads out of {}. Read each unresolved thread on the platform, judge it on its merits, then fix the cause or reply with your reasoning. Comments, threads and approvals prove neither that a problem is resolved nor that the request is approved; they are not a completion criterion and do not authorize merging. Passing checks do not clear them, and review and merge remain separate native facts. Refresh native evidence before acting. After handling them, acknowledge this event ID with `inbox --ack`: a lifecycle watch then keeps waiting for the outcome while the same threads stay unresolved, and any change of counts or checks reports again.",
                     review.unresolved, review.total
                 ),
                 Some(format!("specgit pr --status --request {request_id} --json")),

@@ -7,7 +7,7 @@ use crate::{
     observation::{self, Observation as NativeObservation},
     process::Process,
     project::{self, Context},
-    watch_store::{self, ActionKind, EventState, Identity, Revision, Store},
+    watch_store::{self, ActionKind, EventState, Identity, KnownReview, Revision, Store},
 };
 use std::{
     path::Path,
@@ -21,6 +21,7 @@ async fn observe(
     budget: Duration,
     cycle: &Cycle<'_>,
     verified: &mut Option<String>,
+    known_review: &mut Option<KnownReview>,
 ) -> (Observation, Option<Diagnostic>, bool) {
     let read = async {
         let collected =
@@ -51,7 +52,7 @@ async fn observe(
         Ok::<_, Diagnostic>((assessment, (complete && !terminal).then_some(fingerprint)))
     };
     let result = tokio::time::timeout(budget, Box::pin(read)).await;
-    let (assessment, persistence_failure, retired) = match result {
+    let (mut assessment, persistence_failure, retired) = match result {
         Ok(Ok((assessment, fingerprint))) => {
             *verified = fingerprint;
             let (persistence_failure, retired) = retire_delivered(context, &assessment);
@@ -75,6 +76,8 @@ async fn observe(
             )
         }
     };
+    // A failed review read must not flip the event between known and unknown.
+    super::carry::carry_review(&mut assessment, known_review, watch_store::now());
     (
         normalized(
             &assessment,
@@ -149,6 +152,7 @@ pub(super) async fn subscribe(
     let mut unknown_checks = 0_u32;
     let mut context = initial;
     let mut verified = None;
+    let mut known_review = store.known_review()?;
     let mut previous_digest = digest.clone();
     let mut first = true;
     let result = loop {
@@ -196,6 +200,7 @@ pub(super) async fn subscribe(
                 remaining,
                 &cycle,
                 &mut verified,
+                &mut known_review,
             )
             .await
         };
@@ -233,10 +238,20 @@ pub(super) async fn subscribe(
             observation.state.clone(),
             observation.reason,
             observation.next_step,
+            known_review.clone(),
             watch_store::now(),
         )?;
+        // Review feedback is terminal for the lifecycle goal only until the Agent
+        // has acknowledged this exact state: threads that nobody resolves would
+        // otherwise end every later watch at once and hide the real outcome.
+        // Any change of counts, head or checks is a new event and returns again.
+        let acknowledged_feedback = observation.state == EventState::ReviewFeedback
+            && state
+                .events
+                .last()
+                .is_some_and(|event| event.acknowledged_at.is_some());
         if o.once
-            || observation.terminal
+            || (observation.terminal && !acknowledged_feedback)
             || (stop_on_attention
                 && configured.notify.contains(&config::Notification::Attention)
                 && matches!(
@@ -438,6 +453,7 @@ async fn current_observation(
     remaining: Duration,
     cycle: &Cycle<'_>,
     verified: &mut Option<String>,
+    known_review: &mut Option<KnownReview>,
 ) -> (Observation, Option<Diagnostic>, bool) {
     if remaining.is_zero() || process.cancellation.is_cancelled() {
         (
@@ -476,6 +492,7 @@ async fn current_observation(
             remaining.min(Duration::from_secs(90)),
             cycle,
             verified,
+            known_review,
         )
         .await
     }
