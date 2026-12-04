@@ -7,7 +7,7 @@ use crate::{
     observation::{self, Observation as NativeObservation},
     process::Process,
     project::{self, Context},
-    watch_store::{self, ActionKind, EventState, Identity, Revision, Store},
+    watch_store::{self, ActionKind, EventState, Identity, KnownReview, Revision, Store},
 };
 use std::{
     path::Path,
@@ -21,6 +21,7 @@ async fn observe(
     budget: Duration,
     cycle: &Cycle<'_>,
     verified: &mut Option<String>,
+    known_review: &mut Option<KnownReview>,
 ) -> (Observation, Option<Diagnostic>, bool) {
     let read = async {
         let collected =
@@ -51,7 +52,7 @@ async fn observe(
         Ok::<_, Diagnostic>((assessment, (complete && !terminal).then_some(fingerprint)))
     };
     let result = tokio::time::timeout(budget, Box::pin(read)).await;
-    let (assessment, persistence_failure, retired) = match result {
+    let (mut assessment, persistence_failure, retired) = match result {
         Ok(Ok((assessment, fingerprint))) => {
             *verified = fingerprint;
             let (persistence_failure, retired) = retire_delivered(context, &assessment);
@@ -75,17 +76,25 @@ async fn observe(
             )
         }
     };
-    (
-        normalized(
-            &assessment,
-            context,
-            identity.goal,
-            identity.request,
-            cycle.digest.as_deref(),
-        ),
-        persistence_failure,
-        retired,
-    )
+    // A failed review read must not flip the event between known and unknown.
+    let carried = super::carry::carry_review(&mut assessment, known_review, watch_store::now());
+    let mut observation = normalized(
+        &assessment,
+        context,
+        identity.goal,
+        identity.request,
+        cycle.digest.as_deref(),
+    );
+    if carried {
+        // The reused count is not a fresh read: keep the pointer an unknown count
+        // gets. The guidance is outside the fingerprint, so no new event follows.
+        append_bounded(
+            &mut observation.next_step.message,
+            " The latest review thread read failed, so the review thread counts in this observation come from an earlier read; check the threads on the platform.",
+            watch_store::NEXT_ACTION_MAX_BYTES,
+        );
+    }
+    (observation, persistence_failure, retired)
 }
 
 /// A verified merged read of this checkpoint's own request retires it. A failed
@@ -149,6 +158,7 @@ pub(super) async fn subscribe(
     let mut unknown_checks = 0_u32;
     let mut context = initial;
     let mut verified = None;
+    let mut known_review = store.known_review()?;
     let mut previous_digest = digest.clone();
     let mut first = true;
     let result = loop {
@@ -196,6 +206,7 @@ pub(super) async fn subscribe(
                 remaining,
                 &cycle,
                 &mut verified,
+                &mut known_review,
             )
             .await
         };
@@ -228,15 +239,35 @@ pub(super) async fn subscribe(
             observation.terminal = true;
         }
         finish_poll(&process, deadline, &mut observation);
+        // A refresh or the deadline may have replaced the review_feedback state;
+        // only a review_feedback event carries the key an acknowledgement refers to.
+        let feedback_key = observation
+            .feedback_key
+            .take()
+            .filter(|_| observation.state == EventState::ReviewFeedback);
         let state = store.publish_next_action(
             observation.revision,
             observation.state.clone(),
             observation.reason,
             observation.next_step,
+            watch_store::Remembered {
+                feedback_key,
+                known_review: known_review.clone(),
+                forgets_feedback: observation.forgets_feedback,
+            },
             watch_store::now(),
         )?;
+        // Review feedback is terminal for the lifecycle goal only until the Agent
+        // has acknowledged this exact state: threads that nobody resolves would
+        // otherwise end every later watch at once and hide the real outcome.
+        // Any change of counts, head or checks is a new event and returns again.
+        let acknowledged_feedback = observation.state == EventState::ReviewFeedback
+            && state
+                .events
+                .last()
+                .is_some_and(|event| event.acknowledged_at.is_some());
         if o.once
-            || observation.terminal
+            || (observation.terminal && !acknowledged_feedback)
             || (stop_on_attention
                 && configured.notify.contains(&config::Notification::Attention)
                 && matches!(
@@ -438,6 +469,7 @@ async fn current_observation(
     remaining: Duration,
     cycle: &Cycle<'_>,
     verified: &mut Option<String>,
+    known_review: &mut Option<KnownReview>,
 ) -> (Observation, Option<Diagnostic>, bool) {
     if remaining.is_zero() || process.cancellation.is_cancelled() {
         (
@@ -464,6 +496,8 @@ async fn current_observation(
                 retryable: false,
                 unknown_checks: false,
                 same_source_mismatch: false,
+                feedback_key: None,
+                forgets_feedback: false,
             },
             None,
             false,
@@ -476,6 +510,7 @@ async fn current_observation(
             remaining.min(Duration::from_secs(90)),
             cycle,
             verified,
+            known_review,
         )
         .await
     }

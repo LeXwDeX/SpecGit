@@ -4,6 +4,24 @@ use crate::{
     watch_store::Revision,
 };
 
+/// What the Agent is told by a `review_feedback` event, without the incidental
+/// facts around it: the request head, its state, the thread counts and the
+/// checks outcome. A transient diagnostic or an auto-merge read changes the event
+/// fingerprint but not this key, so an acknowledged feedback is not offered
+/// again for it. A changed head, count or checks outcome changes the key.
+pub(super) fn feedback_key(assessment: &NativeObservation, head: &str) -> String {
+    let evidence = &assessment.evidence;
+    crate::assets::hash(
+        &serde_json::to_vec(&(
+            head,
+            evidence.request.as_ref().map(|r| r.state.as_str()),
+            &evidence.review,
+            assessment.checks_outcome(),
+        ))
+        .expect("feedback key serializes"),
+    )
+}
+
 pub(super) fn revision(
     assessment: &NativeObservation,
     context: &Context,

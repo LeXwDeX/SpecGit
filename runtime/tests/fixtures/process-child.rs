@@ -936,7 +936,8 @@ fn native_api(args: &[String], path: &std::path::Path) {
 /// Review threads of one request, as GitHub GraphQL `reviewThreads` nodes in
 /// `state["review_threads"]` or GitLab discussions in `state["review_discussions"]`.
 /// An empty state reports no threads. `review_failure` injects a native failure;
-/// `review_edit` replaces state keys at the numbered read, like a concurrent edit.
+/// `review_flap_every` fails every n-th read; `review_edit` replaces state keys
+/// at the numbered read, like a concurrent edit.
 fn review_api(
     state: &mut serde_json::Value,
     path: &std::path::Path,
@@ -986,8 +987,22 @@ fn review_api(
         }
     }
     snapshot::write(path, state);
-    if let Some(failure) = state["review_failure"].as_str() {
-        match failure {
+    // `review_flap_every: n` fails every n-th read with a 403, like a platform that
+    // rate-limits one request in a few.
+    let flapping = state["review_flap_every"].as_u64().is_some_and(|n| {
+        n > 0
+            && state["review_reads"]
+                .as_u64()
+                .unwrap_or(0)
+                .is_multiple_of(n)
+    });
+    let failure = if flapping {
+        Some("forbidden".to_owned())
+    } else {
+        state["review_failure"].as_str().map(str::to_owned)
+    };
+    if let Some(failure) = failure {
+        match failure.as_str() {
             "forbidden" => {
                 eprintln!("HTTP 403");
                 std::process::exit(1);

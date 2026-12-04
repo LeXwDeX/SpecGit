@@ -254,7 +254,10 @@ The intended boundaries are:
   GitHub `reviewThreads`), and `observation` collects it beside the checks. A
   failed read leaves it unknown without a diagnostic. `watch` classifies it as
   the `review_feedback` event. It never enters completion or merge
-  eligibility.
+  eligibility. The pure classification does not know whether an event was
+  acknowledged: the polling transport reads the subscription store for that and
+  for the last successful count that a failed read may reuse for a bounded time,
+  so the module edges do not change.
 - `issue` and `pr` keep their preparation, review, and write steps private.
   Their `Workspace` loads and rechecks project identity. Each write flow owns
   its transaction, journal, and locking behavior.

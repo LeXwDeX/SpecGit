@@ -99,6 +99,7 @@ fn timing(o: &Options, configured: &config::Observation) -> Result<Timing, Diagn
     })
 }
 mod actions;
+mod carry;
 mod classification;
 mod normalized;
 mod projection;

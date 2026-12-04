@@ -477,3 +477,319 @@ fn review_wire_names_round_trip() {
         );
     }
 }
+
+fn inbox_ack(f: &delivery::Fixture, id: &str) -> Value {
+    f.run(&[
+        "inbox",
+        "--request",
+        "41",
+        "--session",
+        "session-a",
+        "--goal",
+        "lifecycle",
+        "--ack",
+        id,
+    ])
+}
+/// A bounded lifecycle watch of its own session, polling every second.
+fn bounded(f: &delivery::Fixture, seconds: &str) -> Value {
+    f.run(&[
+        "watch",
+        "--request",
+        "41",
+        "--session",
+        "session-a",
+        "--goal",
+        "lifecycle",
+        "--timeout-seconds",
+        seconds,
+        "--poll-seconds",
+        "1",
+    ])
+}
+/// The persisted subscription state of the only watch session of the fixture.
+fn stored(f: &delivery::Fixture) -> (std::path::PathBuf, Value) {
+    let root = std::process::Command::new("git")
+        .current_dir(&f.root)
+        .args(["rev-parse", "--git-dir"])
+        .output()
+        .unwrap()
+        .stdout;
+    let git_dir = f.root.join(String::from_utf8(root).unwrap().trim());
+    let mut states: Vec<_> = std::fs::read_dir(git_dir.join("specgit-v2/subscriptions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("state.json"))
+        .filter(|path| path.exists())
+        .collect();
+    assert_eq!(states.len(), 1, "one subscription is expected");
+    let path = states.remove(0);
+    let value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    (path, value)
+}
+
+#[test]
+fn an_acknowledged_review_event_no_longer_ends_a_lifecycle_watch() {
+    for provider in ["github", "gitlab"] {
+        let f = fixture(provider);
+        set_threads(&f, provider, &MIXED);
+        let first = f.run(&watch("lifecycle"));
+        assert_eq!(first["status"], "review_feedback", "{provider}: {first}");
+        let id = event(&first)["id"].as_str().unwrap().to_owned();
+        // Until it is acknowledged, the same unresolved state keeps being offered.
+        let repeat = f.run(&watch("lifecycle"));
+        assert_eq!(repeat["status"], "review_feedback", "{provider}: {repeat}");
+        assert_eq!(event(&repeat)["id"], id.as_str(), "{provider}");
+
+        let ack = inbox_ack(&f, &id);
+        assert_eq!(ack["status"], "acknowledged", "{provider}: {ack}");
+        // The threads are still unresolved, but the Agent has this exact state:
+        // the bounded watch waits for its deadline instead of returning at once.
+        let waited = bounded(&f, "2");
+        assert_eq!(waited["status"], "timed_out", "{provider}: {waited}");
+        // The timeout event replaced the acknowledged one; the next watch must
+        // still remember the acknowledgement.
+        let again = bounded(&f, "2");
+        assert_eq!(again["status"], "timed_out", "{provider}: {again}");
+        // A one-shot refresh reports the fact without offering it again.
+        let once = f.run(&watch("lifecycle"));
+        assert_eq!(once["status"], "review_feedback", "{provider}: {once}");
+        assert_eq!(
+            once["evidence"]["events"],
+            json!([]),
+            "{provider}: nothing pending after acknowledgement"
+        );
+
+        // An unrelated fact changes the event fingerprint (the reason and the
+        // evidence digest carry auto-merge) but not what was acknowledged: the new
+        // event is recorded as received and is not offered again.
+        f.edit(|state| {
+            if provider == "github" {
+                state["requests"][0]["auto_merge"] =
+                    json!({"merge_method":"squash","enabled_by":{"id":99}});
+            } else {
+                state["requests"][0]["merge_when_pipeline_succeeds"] = json!(true);
+            }
+        });
+        let flipped = f.run(&watch("lifecycle"));
+        assert_eq!(
+            flipped["status"], "review_feedback",
+            "{provider}: {flipped}"
+        );
+        assert_eq!(flipped["evidence"]["events"], json!([]), "{provider}");
+        let (_, state) = stored(&f);
+        let last = state["events"].as_array().unwrap().last().unwrap().clone();
+        assert!(
+            last["reason"]
+                .as_str()
+                .unwrap()
+                .contains("native_auto_merge_registered"),
+            "{provider}: {last}"
+        );
+        assert!(!last["acknowledged_at"].is_null(), "{provider}: {last}");
+    }
+}
+
+#[test]
+fn a_changed_review_state_ends_the_watch_again_after_acknowledgement() {
+    for provider in ["github", "gitlab"] {
+        let f = fixture(provider);
+        set_threads(&f, provider, &MIXED);
+        let first = f.run(&watch("lifecycle"));
+        let id = event(&first)["id"].as_str().unwrap().to_owned();
+        assert_eq!(inbox_ack(&f, &id)["status"], "acknowledged");
+
+        // A new finding lands while the watch is waiting: the first poll reads
+        // twice (collection and readback), so the second poll's first read sees it.
+        let reads = f.state()["review_reads"].as_u64().unwrap();
+        let mut more = MIXED.to_vec();
+        more.push((By::Reviewer, false));
+        let rows: Vec<_> = more
+            .iter()
+            .enumerate()
+            .map(|(index, (by, resolved))| thread(provider, index as u64, *by, *resolved))
+            .collect();
+        f.edit(|state| {
+            state["review_edit"] = json!({"on_read":reads + 3,"changes":{(key(provider)):rows}});
+        });
+        let result = bounded(&f, "30");
+        assert_eq!(result["status"], "review_feedback", "{provider}: {result}");
+        assert_ne!(event(&result)["id"], id.as_str(), "{provider}");
+        assert!(
+            event(&result)["reason"]
+                .as_str()
+                .unwrap()
+                .contains("3 of 4"),
+            "{provider}: {result}"
+        );
+        assert!(event(&result)["acknowledged_at"].is_null());
+    }
+}
+
+#[test]
+fn a_flaky_review_read_does_not_fill_the_event_outbox() {
+    for provider in ["github", "gitlab"] {
+        let f = fixture(provider);
+        // With every thread resolved the lifecycle watch keeps polling. Every
+        // third read fails: a poll reads twice (collection and readback) when it
+        // succeeds and once when it fails, so polls 2, 4 and 6 lose their threads
+        // and the others read them.
+        set_threads(&f, provider, &[(By::Reviewer, true), (By::Reviewer, true)]);
+        assert!(
+            f.state()["review_reads"].is_null(),
+            "{provider}: the read counter must start at zero"
+        );
+        let open: Vec<_> = MIXED
+            .iter()
+            .enumerate()
+            .map(|(index, (by, resolved))| thread(provider, index as u64, *by, *resolved))
+            .collect();
+        // Read 9 is the failing read of poll 6. A new finding appears there, so the
+        // watch ends by a fact and not by a clock, however slowly the polls run.
+        f.edit(|state| {
+            state["review_flap_every"] = json!(3);
+            state["review_edit"] = json!({"on_read":9,"changes":{(key(provider)):open}});
+        });
+        let result = bounded(&f, "120");
+        assert_eq!(result["status"], "review_feedback", "{provider}: {result}");
+        assert!(
+            event(&result)["reason"]
+                .as_str()
+                .unwrap()
+                .contains("native_review_threads_unresolved: 2 of 3"),
+            "{provider}: {result}"
+        );
+        let (_, state) = stored(&f);
+        let events = state["events"].as_array().unwrap();
+        // One event for the checks result and one for the new finding; the three
+        // failed reads did not publish an event of their own.
+        assert_eq!(events.len(), 2, "{provider}: {state}");
+        for event in events {
+            let reason = event["reason"].as_str().unwrap();
+            assert!(
+                !reason.contains("native_review_threads_unknown"),
+                "{provider}: {reason}"
+            );
+        }
+        assert!(
+            events[0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("native_review_threads_unresolved: 0 of 2"),
+            "{provider}: {state}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_read_reuses_the_last_count_only_within_the_window() {
+    for provider in ["github", "gitlab"] {
+        let f = fixture(provider);
+        set_threads(&f, provider, &MIXED);
+        let first = f.run(&watch("lifecycle"));
+        let id = event(&first)["id"].as_str().unwrap().to_owned();
+
+        f.edit(|state| state["review_failure"] = json!("forbidden"));
+        // Across separate invocations the last successful count is still reused,
+        // so the same event stands and no unknown event is published.
+        let flaky = f.run(&watch("lifecycle"));
+        assert_eq!(flaky["status"], "review_feedback", "{provider}: {flaky}");
+        assert_eq!(event(&flaky)["id"], id.as_str(), "{provider}: {flaky}");
+        // Only the watch bridges a failure: the direct status read stays unknown.
+        let observed = f.run(&status());
+        assert!(observed["evidence"].get("review").is_none(), "{observed}");
+
+        // A failure older than the window is unknown again, never a zero.
+        let (path, mut state) = stored(&f);
+        assert_eq!(state["known_review"]["review"]["unresolved"], 2);
+        state["known_review"]["read_at"] = json!(1);
+        std::fs::write(&path, state.to_string()).unwrap();
+        let expired = f.run(&watch("lifecycle"));
+        assert_eq!(expired["status"], "checks_passed", "{provider}: {expired}");
+        let reason = event(&expired)["reason"].as_str().unwrap();
+        assert!(reason.contains("native_review_threads_unknown"), "{reason}");
+        assert!(
+            !reason.contains("native_review_threads_unresolved"),
+            "{reason}"
+        );
+        let (_, state) = stored(&f);
+        assert!(state["known_review"].is_null() || state["known_review"]["read_at"] != 1);
+    }
+}
+
+#[test]
+fn threads_that_come_back_after_acknowledgement_report_again() {
+    for provider in ["github", "gitlab"] {
+        let f = fixture(provider);
+        set_threads(&f, provider, &MIXED);
+        let first = f.run(&watch("lifecycle"));
+        let id = event(&first)["id"].as_str().unwrap().to_owned();
+        // The Agent resolves the threads, then acknowledges the event it handled.
+        let resolved: Vec<_> = MIXED.iter().map(|(by, _)| (*by, true)).collect();
+        set_threads(&f, provider, &resolved);
+        assert_eq!(inbox_ack(&f, &id)["status"], "acknowledged");
+        let clean = f.run(&watch("lifecycle"));
+        assert_eq!(clean["status"], "checks_passed", "{provider}: {clean}");
+        // A reviewer reopens the same threads: the counts equal the acknowledged
+        // ones, but the Agent never received this return of the feedback.
+        set_threads(&f, provider, &MIXED);
+        let back = f.run(&watch("lifecycle"));
+        assert_eq!(back["status"], "review_feedback", "{provider}: {back}");
+        let pending = back["evidence"]["events"].as_array().unwrap();
+        assert_eq!(pending.len(), 1, "{provider}: offered again: {back}");
+        assert_eq!(pending[0]["state"], "review_feedback", "{provider}: {back}");
+        assert_ne!(pending[0]["id"], id.as_str(), "{provider}");
+    }
+}
+
+#[test]
+fn feedback_events_from_before_the_stable_key_are_upgraded_in_place() {
+    for provider in ["github", "gitlab"] {
+        for acknowledged_before in [false, true] {
+            let f = fixture(provider);
+            set_threads(&f, provider, &MIXED);
+            let first = f.run(&watch("lifecycle"));
+            let id = event(&first)["id"].as_str().unwrap().to_owned();
+            if acknowledged_before {
+                assert_eq!(inbox_ack(&f, &id)["status"], "acknowledged");
+            }
+            // Rewrite the state the way the previous CLI left it: no key anywhere.
+            let (path, mut state) = stored(&f);
+            for event in state["events"].as_array_mut().unwrap() {
+                event.as_object_mut().unwrap().remove("feedback_key");
+            }
+            state
+                .as_object_mut()
+                .unwrap()
+                .remove("acknowledged_feedback");
+            std::fs::write(&path, state.to_string()).unwrap();
+
+            // The unchanged observation refreshes the same event and fills the key.
+            let refreshed = f.run(&watch("lifecycle"));
+            let tag = format!("{provider} acknowledged_before={acknowledged_before}");
+            if acknowledged_before {
+                assert_eq!(refreshed["evidence"]["events"], json!([]), "{tag}");
+            } else {
+                assert_eq!(event(&refreshed)["id"], id.as_str(), "{tag}");
+                assert_eq!(inbox_ack(&f, &id)["status"], "acknowledged", "{tag}");
+            }
+            let (_, state) = stored(&f);
+            assert!(
+                state["events"][0]["feedback_key"].is_string(),
+                "{tag}: {state}"
+            );
+            assert!(state["acknowledged_feedback"].is_string(), "{tag}: {state}");
+
+            // An unrelated change replaces the event; the feedback is not offered again.
+            f.edit(|state| {
+                if provider == "github" {
+                    state["requests"][0]["auto_merge"] =
+                        json!({"merge_method":"squash","enabled_by":{"id":99}});
+                } else {
+                    state["requests"][0]["merge_when_pipeline_succeeds"] = json!(true);
+                }
+            });
+            let flipped = f.run(&watch("lifecycle"));
+            assert_eq!(flipped["evidence"]["events"], json!([]), "{tag}: {flipped}");
+        }
+    }
+}

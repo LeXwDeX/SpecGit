@@ -1,7 +1,7 @@
 //! Bounded local subscription intent and transport receipts, never remote truth.
 use crate::{
     assets::{self, AssetStore, Snapshot},
-    delivery_model::AutoMerge,
+    delivery_model::{AutoMerge, ReviewThreads},
     diagnostic::{Code, Diagnostic},
     identity::Repository,
     observation_model::CheckOutcome,
@@ -136,6 +136,9 @@ pub struct Event {
     pub next_action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_step: Option<NextAction>,
+    /// Set on `review_feedback` events only: what an acknowledgement refers to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback_key: Option<String>,
     pub observed_at: u64,
     pub validated_at: u64,
     pub acknowledged_at: Option<u64>,
@@ -150,6 +153,19 @@ pub struct Lease {
     pub deadline: u64,
     pub polls_completed: u64,
 }
+/// The last review thread counts that a native read returned for one request
+/// head. A later failed read may reuse them for a bounded time so a flaky read
+/// does not rewrite the event fingerprint; they are never a fresh fact.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct KnownReview {
+    /// The request head the counts were read for.
+    pub head: String,
+    /// The counts of that read.
+    pub review: ReviewThreads,
+    /// Unix seconds of that read; a reuse does not refresh it.
+    pub read_at: u64,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct State {
@@ -159,6 +175,17 @@ pub struct State {
     pub lease: Option<Lease>,
     pub events: Vec<Event>,
     pub expired_unacknowledged: u64,
+    /// Written only while a review read has succeeded; an older CLI rejects a
+    /// state that holds it as a malformed subscription.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_review: Option<KnownReview>,
+    /// `feedback_key` of the last current `review_feedback` event that was
+    /// acknowledged. An observation with the same key is the state the Agent
+    /// already received, so it is recorded as acknowledged and does not end a
+    /// watch. A `review_feedback` observation with another key, a known zero
+    /// count or a settled request clears it; any other observation keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acknowledged_feedback: Option<String>,
 }
 pub fn now() -> u64 {
     SystemTime::now()
@@ -201,8 +228,16 @@ fn validate(state: &State, identity: &Identity) -> Result<(), Diagnostic> {
     if state.version != 2
         || state.identity != *identity
         || state.events.len() > MAX_EVENTS
+        || state
+            .acknowledged_feedback
+            .as_ref()
+            .is_some_and(|fingerprint| fingerprint.len() != 64)
+        || state.known_review.as_ref().is_some_and(|known| {
+            known.head.len() > 128 || known.review.unresolved > known.review.total
+        })
         || state.events.iter().any(|e| {
-            e.id.len() != 64
+            e.feedback_key.as_ref().is_some_and(|key| key.len() != 64)
+                || e.id.len() != 64
                 || e.fingerprint.len() != 64
                 || e.reason.len() > 4096
                 || e.next_action.len() > NEXT_ACTION_MAX_BYTES
@@ -216,6 +251,28 @@ fn validate(state: &State, identity: &Identity) -> Result<(), Diagnostic> {
         return Err(invalid());
     }
     Ok(())
+}
+/// What one observation asks the store to remember besides the event itself.
+pub struct Remembered {
+    /// Identifies the feedback a `review_feedback` event offers.
+    pub feedback_key: Option<String>,
+    /// The last successful review read; replaces the stored one, even by nothing.
+    pub known_review: Option<KnownReview>,
+    /// The observation ends any acknowledged feedback: the request is merged or
+    /// closed, or its threads were read with none unresolved.
+    pub forgets_feedback: bool,
+}
+/// One observation to record. `known_review` is `None` to leave the remembered
+/// review counts alone and `Some` to replace them, including with nothing.
+struct Publication {
+    revision: Revision,
+    state: EventState,
+    reason: String,
+    next_action: String,
+    next_step: Option<NextAction>,
+    feedback_key: Option<String>,
+    forgets_feedback: bool,
+    known_review: Option<Option<KnownReview>>,
 }
 pub struct Store {
     root: PathBuf,
@@ -326,6 +383,8 @@ impl Store {
             lease: None,
             events: vec![],
             expired_unacknowledged: 0,
+            known_review: None,
+            acknowledged_feedback: None,
         });
         mutate(&mut state)?;
         let bytes = serde_json::to_vec(&state).map_err(|_| invalid())?;
@@ -349,7 +408,19 @@ impl Store {
         next_action: String,
         at: u64,
     ) -> Result<State, Diagnostic> {
-        self.publish_inner(revision, state, reason, next_action, None, at)
+        self.publish_inner(
+            Publication {
+                revision,
+                state,
+                reason,
+                next_action,
+                next_step: None,
+                feedback_key: None,
+                forgets_feedback: false,
+                known_review: None,
+            },
+            at,
+        )
     }
     pub fn publish_next_action(
         &self,
@@ -357,32 +428,48 @@ impl Store {
         state: EventState,
         reason: String,
         next_step: NextAction,
+        remembered: Remembered,
         at: u64,
     ) -> Result<State, Diagnostic> {
         self.publish_inner(
-            revision,
-            state,
-            reason,
-            next_step.message.clone(),
-            Some(next_step),
+            Publication {
+                revision,
+                state,
+                reason,
+                next_action: next_step.message.clone(),
+                next_step: Some(next_step),
+                feedback_key: remembered.feedback_key,
+                forgets_feedback: remembered.forgets_feedback,
+                known_review: Some(remembered.known_review),
+            },
             at,
         )
     }
-    fn publish_inner(
-        &self,
-        revision: Revision,
-        state: EventState,
-        reason: String,
-        next_action: String,
-        next_step: Option<NextAction>,
-        at: u64,
-    ) -> Result<State, Diagnostic> {
+    /// The review counts remembered by the last publication, for seeding a poll
+    /// loop; `None` when no read has succeeded or the state does not exist yet.
+    pub fn known_review(&self) -> Result<Option<KnownReview>, Diagnostic> {
+        Ok(read(&self.identity)?.and_then(|s| s.known_review))
+    }
+    fn publish_inner(&self, publication: Publication, at: u64) -> Result<State, Diagnostic> {
+        let Publication {
+            revision,
+            state,
+            reason,
+            next_action,
+            next_step,
+            feedback_key,
+            forgets_feedback,
+            known_review,
+        } = publication;
         let fingerprint = assets::hash(
             &serde_json::to_vec(&(&revision, &state, &reason)).map_err(|_| invalid())?,
         );
         self.update(|s| {
             if let Some(lease) = &mut s.lease {
                 lease.polls_completed = lease.polls_completed.saturating_add(1);
+            }
+            if let Some(known_review) = known_review {
+                s.known_review = known_review;
             }
             s.events.retain(|e| {
                 let expired = at.saturating_sub(e.observed_at) >= RETENTION;
@@ -397,6 +484,19 @@ impl Store {
                 .filter(|e| e.fingerprint == fingerprint && !e.superseded)
             {
                 current.validated_at = at;
+                // An event written before the stable key existed has none. The
+                // same observation fills it in, and an acknowledgement it already
+                // holds becomes the remembered one, so an upgraded subscription
+                // gets the same suppression as a new one.
+                if state == EventState::ReviewFeedback
+                    && current.feedback_key.is_none()
+                    && feedback_key.is_some()
+                {
+                    current.feedback_key = feedback_key.clone();
+                    if current.acknowledged_at.is_some() {
+                        s.acknowledged_feedback = feedback_key;
+                    }
+                }
                 if let Some(next_step) = next_step {
                     current.next_action = next_step.message.clone();
                     current.next_step = Some(next_step);
@@ -411,6 +511,20 @@ impl Store {
             // Acknowledged superseded receipts may be compacted. Unacknowledged
             // events remain until the explicit retention policy expires them.
             s.events.retain(|e| e.acknowledged_at.is_none());
+            // The Agent already acknowledged exactly this review feedback: record
+            // it as received instead of offering the same notice again. Because
+            // it is acknowledged, a later event compacts it away.
+            let received = state == EventState::ReviewFeedback
+                && feedback_key.is_some()
+                && s.acknowledged_feedback == feedback_key;
+            // Any other review state ends the acknowledged one: a review_feedback
+            // state with another key, no unresolved thread or a settled request.
+            // Threads that come back, or a reopened request, are new feedback and
+            // report again. Any other observation keeps it: an unknown count,
+            // `timed_out`, or a `failed` check that outranks unresolved feedback.
+            if !received && (forgets_feedback || state == EventState::ReviewFeedback) {
+                s.acknowledged_feedback = None;
+            }
             s.sequence = s.sequence.checked_add(1).ok_or_else(invalid)?;
             let id = assets::hash(
                 format!("{}:{}:{fingerprint}", s.identity.key(), s.sequence).as_bytes(),
@@ -423,9 +537,10 @@ impl Store {
                 reason,
                 next_action,
                 next_step,
+                feedback_key,
                 observed_at: at,
                 validated_at: at,
-                acknowledged_at: None,
+                acknowledged_at: received.then_some(at),
                 superseded: false,
             });
             Ok(())
@@ -437,6 +552,14 @@ impl Store {
                 Diagnostic::input("The event ID is not in this exact subscription.")
             })?;
             event.acknowledged_at.get_or_insert(at);
+            // Only the current notice describes the state a later watch compares
+            // against; a late receipt for a superseded notice must not replace it.
+            if event.state == EventState::ReviewFeedback
+                && !event.superseded
+                && event.feedback_key.is_some()
+            {
+                s.acknowledged_feedback = event.feedback_key.clone();
+            }
             Ok(())
         })
     }
