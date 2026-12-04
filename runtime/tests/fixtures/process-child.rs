@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 const CLOSING_QUERY: &str = include_str!("closing-issues.graphql");
+const REVIEW_QUERY: &str = include_str!("review-threads.graphql");
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if let Some(directory) = std::env::var_os("SPECGIT_FIXTURE_UPDATE_DIR") {
@@ -823,7 +824,11 @@ fn native_api(args: &[String], path: &std::path::Path) {
     }
     let fixed_closing_query =
         method == "POST" && endpoint == "graphql" && input["query"] == CLOSING_QUERY.trim_end();
-    if (method == "GET" || fixed_closing_query) && state["read_failure"].is_string() {
+    let fixed_review_query =
+        method == "POST" && endpoint == "graphql" && input["query"] == REVIEW_QUERY.trim_end();
+    if (method == "GET" || fixed_closing_query || fixed_review_query)
+        && state["read_failure"].is_string()
+    {
         state["hanging_reader_pid"] = json!(std::process::id());
         snapshot::write(path, &state);
         if state["read_failure"] == "hang" {
@@ -876,6 +881,9 @@ fn native_api(args: &[String], path: &std::path::Path) {
             std::process::exit(1);
         }
     }
+    if review_api(&mut state, path, method, endpoint, &input) {
+        return;
+    }
     if closing_api(&mut state, path, method, endpoint, &input) {
         return;
     }
@@ -923,6 +931,129 @@ fn native_api(args: &[String], path: &std::path::Path) {
     } else {
         std::process::exit(2);
     }
+}
+
+/// Review threads of one request, as GitHub GraphQL `reviewThreads` nodes in
+/// `state["review_threads"]` or GitLab discussions in `state["review_discussions"]`.
+/// An empty state reports no threads. `review_failure` injects a native failure;
+/// `review_edit` replaces state keys at the numbered read, like a concurrent edit.
+fn review_api(
+    state: &mut serde_json::Value,
+    path: &std::path::Path,
+    method: &str,
+    endpoint: &str,
+    input: &serde_json::Value,
+) -> bool {
+    use serde_json::{Value, json};
+    let gh = endpoint == "graphql" && input["query"] == REVIEW_QUERY.trim_end();
+    let route = endpoint.split('?').next().unwrap();
+    if !gh && !(method == "GET" && route.ends_with("/discussions")) {
+        return false;
+    }
+    let (number, offset) = if gh {
+        if input.as_object().is_none_or(|o| o.len() != 2)
+            || input["variables"].as_object().is_none_or(|o| o.len() != 4)
+        {
+            eprintln!("HTTP 400 fixture only supports the fixed review query");
+            std::process::exit(1);
+        }
+        let variables = &input["variables"];
+        let offset = match variables["after"].as_str() {
+            Some(cursor) => cursor
+                .strip_prefix("review:")
+                .and_then(|offset| offset.parse::<usize>().ok())
+                .unwrap_or(0),
+            None => 0,
+        };
+        (variables["number"].as_u64().unwrap(), offset)
+    } else {
+        let parts: Vec<_> = route.split('/').collect();
+        let number = parts[parts.len() - 2].parse::<u64>().unwrap();
+        let query = endpoint.split_once('?').unwrap().1;
+        let page = url::form_urlencoded::parse(query.as_bytes())
+            .find(|(name, _)| name == "page")
+            .unwrap()
+            .1
+            .parse::<usize>()
+            .unwrap();
+        (number, (page - 1) * 100)
+    };
+    state["review_reads"] = json!(state["review_reads"].as_u64().unwrap_or(0) + 1);
+    let edit = state["review_edit"].clone();
+    if edit["on_read"].is_number() && edit["on_read"] == state["review_reads"] {
+        for (key, value) in edit["changes"].as_object().unwrap() {
+            state[key] = value.clone();
+        }
+    }
+    snapshot::write(path, state);
+    if let Some(failure) = state["review_failure"].as_str() {
+        match failure {
+            "forbidden" => {
+                eprintln!("HTTP 403");
+                std::process::exit(1);
+            }
+            "graphql_errors" if gh => {
+                println!(
+                    "{}",
+                    json!({"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration"}]})
+                );
+                return true;
+            }
+            "partial" if gh => {
+                // gh prints the partial data and the errors with a nonzero exit.
+                println!(
+                    "{}",
+                    json!({"data":{"repository":null},"errors":[{"type":"INTERNAL","message":"Something went wrong"}]})
+                );
+                std::process::exit(1);
+            }
+            "malformed" => {
+                println!("null");
+                return true;
+            }
+            _ => panic!("unknown review fixture failure"),
+        }
+    }
+    let request = state["requests"]
+        .as_array()
+        .and_then(|requests| requests.iter().find(|r| r["number"] == number));
+    if gh && let Some(pages) = state["review_graphql_pages"].as_object() {
+        // Whole responses keyed by the `after` cursor ("" for the first page), for
+        // protocol cases that the node list cannot describe.
+        let key = input["variables"]["after"].as_str().unwrap_or("");
+        match pages.get(key) {
+            Some(page) => println!("{page}"),
+            None => {
+                eprintln!("HTTP 404 fixture has no review page for cursor {key:?}");
+                std::process::exit(1);
+            }
+        }
+        return true;
+    }
+    if gh {
+        let values = state["review_threads"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let nodes: Vec<_> = values.iter().skip(offset).take(100).cloned().collect();
+        let more = offset + 100 < values.len();
+        let author = request
+            .map(|r| json!({"login":r["user"]["login"]}))
+            .unwrap_or(json!({"login":"fixture"}));
+        let connection = json!({"nodes":nodes,"pageInfo":{"hasNextPage":more,"endCursor":if more {json!(format!("review:{}",offset+100))} else {Value::Null}}});
+        println!(
+            "{}",
+            json!({"data":{"repository":{"databaseId":state["project"]["id"],"nameWithOwner":state["project"]["full_name"],"pullRequest":{"number":number,"author":author,"reviewThreads":connection}}}})
+        );
+    } else {
+        let values = state["review_discussions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let page: Vec<_> = values.iter().skip(offset).take(100).cloned().collect();
+        println!("{}", json!(page));
+    }
+    true
 }
 
 fn closing_api(
@@ -1159,7 +1290,7 @@ fn request_api(
             .as_str()
             .unwrap();
         let head = &state["branch_heads"][source];
-        let mut r = json!({"id":number+100,"number":number,"iid":number,"title":input["title"],"body":input["body"],"description":input["description"],"labels":[],"draft":true,"state":if gh {"open"} else {"opened"},"merged":false,"head":{"ref":source,"sha":head,"repo":{"id":7}},"base":{"ref":target,"repo":{"id":7}},"source_branch":source,"target_branch":target,"sha":head,"source_project_id":7,"target_project_id":7,"updated_at":"2026-09-09T00:00:00Z"});
+        let mut r = json!({"id":number+100,"number":number,"iid":number,"title":input["title"],"body":input["body"],"description":input["description"],"labels":[],"draft":true,"state":if gh {"open"} else {"opened"},"merged":false,"user":{"login":"fixture","id":1},"author":{"id":1,"username":"fixture"},"head":{"ref":source,"sha":head,"repo":{"id":7}},"base":{"ref":target,"repo":{"id":7}},"source_branch":source,"target_branch":target,"sha":head,"source_project_id":7,"target_project_id":7,"updated_at":"2026-09-09T00:00:00Z"});
         if !gh {
             r["description"] = gitlab_stored_description(&input["description"]);
         }

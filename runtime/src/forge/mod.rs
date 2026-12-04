@@ -1,6 +1,6 @@
 //! Native protocol boundary. Opaque observations retain full readback equality.
 use crate::{
-    delivery_model::{Check, Issue, PullRequest},
+    delivery_model::{Check, Issue, PullRequest, ReviewThreads},
     diagnostic::{Code, Diagnostic},
     forge_read::ForgeRead,
     identity::{Provider, Repository},
@@ -59,6 +59,26 @@ pub async fn checks(
     match repo.provider {
         Provider::Github => native_checks::github(reader, repo, &r.facts.head).await,
         Provider::Gitlab => native_checks::gitlab(reader, &r.raw, &r.facts.head).await,
+    }
+}
+/// Unresolved review threads of the observed request. Any failure is an `Err`;
+/// callers keep it as unknown, never as zero threads.
+pub async fn review_threads(
+    reader: &ForgeRead,
+    repo: &Repository,
+    r: &RequestObservation,
+) -> Result<ReviewThreads, Diagnostic> {
+    if reader.provider != repo.provider || reader.host != repo.host {
+        return Err(review_identity());
+    }
+    match repo.provider {
+        Provider::Github => {
+            github::review_threads(reader, repo, r.facts.target_project, r.facts.id).await
+        }
+        Provider::Gitlab => {
+            gitlab::review_threads(reader, repo, r.facts.id, gitlab::request_author_id(&r.raw)?)
+                .await
+        }
     }
 }
 pub mod capabilities;
@@ -173,5 +193,21 @@ pub(super) fn closing_limit() -> Diagnostic {
         "closing_issues",
         "Native closing references exceed the complete read budget.",
         "Inspect the remaining native associations; this partial response does not establish the complete set.",
+    )
+}
+pub(super) fn review_malformed() -> Diagnostic {
+    Diagnostic::new(
+        Code::MalformedResponse,
+        "review_threads",
+        "Native review-thread evidence is missing, malformed or incomplete.",
+        "Inspect the native review threads; unknown is not an absence of review feedback.",
+    )
+}
+pub(super) fn review_identity() -> Diagnostic {
+    Diagnostic::new(
+        Code::IdentityMismatch,
+        "review_threads",
+        "Native review threads do not match the selected project or request.",
+        "Inspect the exact native request identity; never adopt threads of another request.",
     )
 }

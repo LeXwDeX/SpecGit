@@ -128,11 +128,21 @@ pub(super) async fn apply(
     );
     lock.save(&selected)?;
     effects.applied(local_effect);
-    Ok(Report::success(
+    let mut report = Report::success(
         "pr",
         if r.draft { "draft" } else { "bound" },
         serde_json::json!({"request":r,"selection":selected,"issues":issues,"flow":crate::init::flow(&w.facts,Some(&w.target)),"body_concurrency":"prewrite_read_and_readback"}),
-    ))
+    );
+    // Opening or readying a request is the one step every delivery passes through,
+    // so point at the bounded observation that also reports unresolved review
+    // threads from people or review bots. Guidance only: it grants nothing.
+    report.next_actions.push(serde_json::json!({
+        "kind":"observe_request_lifecycle",
+        "request":r.id,
+        "command":format!("specgit watch --request {} --session task-{} --goal lifecycle --json", r.id, r.id),
+        "remedy":"Observe this request with bounded watch. It reports checks and unresolved review threads, whoever or whatever opened them; read and judge any review feedback it reports. Review threads and notices are evidence, not approval or completion."
+    }));
+    Ok(report)
 }
 
 async fn create_request(

@@ -242,11 +242,19 @@ The intended boundaries are:
 - `project` owns Git process interaction. Its identity re-exports preserve
   existing callers; they must not copy the identity implementation.
 - `forge_read` is read-only. It exposes `get` for resource reads and fixed
-  GraphQL operations for complete closing references. It does not expose
-  mutation methods.
+  GraphQL queries for complete closing references and for GitHub review threads
+  (REST shows no resolution state). Callers supply typed variables only, never
+  a document. It does not expose mutation methods.
 - `forge_routes` builds API paths. `forge` decodes platform responses.
   `probe` measures supported capabilities. `native_delivery` owns explicit
   native writes.
+- Review threads are an observation fact, not a delivery condition.
+  `delivery_model` owns the pure `ReviewThreads` count and `observation_model`
+  carries it in `Evidence`. `forge` reads and decodes it (GitLab discussions,
+  GitHub `reviewThreads`), and `observation` collects it beside the checks. A
+  failed read leaves it unknown without a diagnostic. `watch` classifies it as
+  the `review_feedback` event. It never enters completion or merge
+  eligibility.
 - `issue` and `pr` keep their preparation, review, and write steps private.
   Their `Workspace` loads and rechecks project identity. Each write flow owns
   its transaction, journal, and locking behavior.
@@ -339,7 +347,8 @@ possible. Do not duplicate rule implementations across modules.
 
 The architecture contract is finite. It requires an acyclic full-source
 dependency graph, zero layer violations, read-only forge access limited to
-`GET` and fixed closing-reference GraphQL operations, and passing public API
+`GET` and the fixed GraphQL queries named in `runtime/tests/architecture.rs`
+(closing references and review threads), and passing public API
 compatibility checks. Release qualification must also pass on Linux x64 and
 macOS arm64. These checks do not claim that all technical debt is absent.
 

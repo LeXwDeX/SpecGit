@@ -750,3 +750,77 @@ fn architecture_documentation_rejects_missing_modules_false_edges_and_layers() {
         "same-layer dependencies can be acyclic"
     );
 }
+
+/// Literals and public parameter names of the read-only forge transport.
+#[derive(Default)]
+struct ReadTransport {
+    literals: Vec<String>,
+    public_parameters: Vec<(String, String)>,
+}
+impl<'ast> Visit<'ast> for ReadTransport {
+    fn visit_attribute(&mut self, attribute: &'ast syn::Attribute) {
+        if !attribute.path().is_ident("doc") {
+            syn::visit::visit_attribute(self, attribute);
+        }
+    }
+    fn visit_lit_str(&mut self, literal: &'ast syn::LitStr) {
+        self.literals.push(literal.value());
+    }
+    fn visit_impl_item_fn(&mut self, function: &'ast syn::ImplItemFn) {
+        if !matches!(function.vis, syn::Visibility::Inherited) {
+            for argument in &function.sig.inputs {
+                if let syn::FnArg::Typed(typed) = argument
+                    && let syn::Pat::Ident(name) = &*typed.pat
+                {
+                    self.public_parameters
+                        .push((function.sig.ident.to_string(), name.ident.to_string()));
+                }
+            }
+        }
+        syn::visit::visit_impl_item_fn(self, function);
+    }
+}
+
+#[test]
+fn read_only_forge_transport_allows_only_get_and_fixed_graphql_queries() {
+    // Adding a GraphQL operation is a deliberate act: name it here and describe it
+    // in docs/architecture.md. Every one is a query over typed variables.
+    const FIXED_QUERIES: [&str; 2] = ["SpecGitClosingIssues", "SpecGitReviewThreads"];
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/forge_read.rs");
+    let syntax = syn::parse_file(&fs::read_to_string(&path).unwrap()).unwrap();
+    let mut transport = ReadTransport::default();
+    transport.visit_file(&syntax);
+
+    let mut operations = BTreeSet::new();
+    for literal in &transport.literals {
+        let document = literal.trim_start();
+        for forbidden in ["mutation", "subscription"] {
+            assert!(
+                !document.starts_with(forbidden),
+                "The read-only transport holds a GraphQL {forbidden}"
+            );
+        }
+        if let Some(rest) = document.strip_prefix("query ") {
+            operations.insert(rest.split(['(', ' ', '{']).next().unwrap().to_owned());
+        }
+    }
+    assert_eq!(
+        operations,
+        FIXED_QUERIES.map(String::from).into_iter().collect(),
+        "Fixed GraphQL operations of the read-only transport changed"
+    );
+
+    let count = |method: &str| transport.literals.iter().filter(|l| *l == method).count();
+    assert_eq!(count("GET"), 1, "one GET transport");
+    assert_eq!(count("POST"), 1, "one POST, shared by the fixed queries");
+    for method in ["PUT", "PATCH", "DELETE"] {
+        assert_eq!(count(method), 0, "{method} is not a read");
+    }
+    // Callers pass typed variables only, never an operation or a document.
+    for (function, parameter) in &transport.public_parameters {
+        assert!(
+            !["query", "document", "operation", "method"].contains(&parameter.as_str()),
+            "ForgeRead::{function} accepts a caller-supplied {parameter}"
+        );
+    }
+}

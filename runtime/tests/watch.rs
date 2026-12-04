@@ -643,7 +643,8 @@ fn one_shot_watch_inbox_and_status_always_fully_verify() {
                 // native closing Issue, so it is still read once per phase.
                 assert_eq!(
                     f.state()["calls"].as_array().unwrap().len(),
-                    if provider == "github" { 14 } else { 10 }
+                    // Review threads add one read to the collection and one to the verification.
+                    if provider == "github" { 16 } else { 12 }
                 );
             }
         }
@@ -758,6 +759,7 @@ fn watch_action_kinds_match_the_report_schema() {
         ActionKind::WaitForChecks,
         ActionKind::InspectChecks,
         ActionKind::RepairChecks,
+        ActionKind::AddressReview,
         ActionKind::InterpretChecks,
         ActionKind::PrepareReview,
         ActionKind::ReviewOrMergeOnPlatform,
@@ -1726,7 +1728,7 @@ fn native_closing_fixture(
 /// One request of the closing set: a GraphQL page on GitHub, a `closes_issues`
 /// page on GitLab.
 fn is_closing_read(call: &Value) -> bool {
-    call["endpoint"] == "graphql"
+    call["body"]["query"] == specgit::forge::github::CLOSING_ISSUES_QUERY
         || call["endpoint"]
             .as_str()
             .is_some_and(|endpoint| endpoint.contains("/closes_issues"))

@@ -934,6 +934,7 @@
         "wait_for_checks",
         "inspect_checks",
         "repair_checks",
+        "address_review",
         "interpret_checks",
         "prepare_review",
         "review_or_merge_on_platform",

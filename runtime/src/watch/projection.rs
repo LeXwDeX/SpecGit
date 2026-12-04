@@ -27,6 +27,9 @@ pub(super) fn revision(
         request_state: Option<&'a str>,
         draft: Option<bool>,
         auto_merge: &'a Option<crate::observation::AutoMerge>,
+        // Absent while unknown, so a project without review facts keeps its digest.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        review: &'a Option<crate::observation::ReviewThreads>,
         diagnostics: Vec<&'a Code>,
     }
     // Only the bounded typed projection enters durable transport; never private descriptions.
@@ -46,6 +49,7 @@ pub(super) fn revision(
         request_state: request.map(|r| r.state.as_str()),
         draft: request.map(|r| r.draft),
         auto_merge: &evidence.auto_merge,
+        review: &evidence.review,
         diagnostics: assessment.diagnostics.iter().map(|d| &d.code).collect(),
     };
     Revision {

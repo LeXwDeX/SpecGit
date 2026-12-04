@@ -40,6 +40,12 @@ pub(super) fn classify(
         // A confirmed failing check stays actionable even when another optional
         // observation in the same read produced a diagnostic.
         EventState::Failed
+    } else if assessment.status == Status::Open
+        && evidence.review.is_some_and(|review| review.unresolved > 0)
+    {
+        // Open review threads need the Agent whatever the checks say. Like a
+        // failing check, they stay actionable beside an optional diagnostic.
+        EventState::ReviewFeedback
     } else if !codes.is_empty()
         || matches!(
             assessment.status,
@@ -67,6 +73,7 @@ pub(super) fn classify(
             | EventState::MergedIssuesOpen
             | EventState::ClosedUnmerged
             | EventState::Failed
+            | EventState::ReviewFeedback
             | EventState::Cancelled
             | EventState::IdentityChanged
     ) || (matches!(
@@ -129,6 +136,15 @@ fn reason(assessment: &NativeObservation, codes: &[&Code]) -> String {
         serde_json::to_string(&codes).expect("codes serialize")
     };
     if assessment.status == Status::Open {
+        match evidence.review {
+            Some(review) => {
+                reason.push_str(&format!(
+                    "; native_review_threads_unresolved: {} of {}",
+                    review.unresolved, review.total
+                ));
+            }
+            None => reason.push_str("; native_review_threads_unknown"),
+        }
         match evidence.auto_merge {
             Some(crate::observation::AutoMerge::Registered) => {
                 reason.push_str("; native_auto_merge_registered")

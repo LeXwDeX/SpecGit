@@ -1,6 +1,6 @@
 //! Next actions describe native evidence and never grant mutation authorization.
 use crate::{
-    delivery_model::AutoMerge,
+    delivery_model::{AutoMerge, ReviewThreads},
     observation::{CheckOutcome, Observation as NativeObservation, Status},
     watch_store::{ActionKind, EventState, Goal, NEXT_ACTION_MAX_BYTES, NextAction},
 };
@@ -78,6 +78,22 @@ pub(super) fn next_step(
             false,
             Vec::new(),
         ),
+        EventState::ReviewFeedback => {
+            let review = evidence.review.unwrap_or(ReviewThreads {
+                unresolved: 0,
+                total: 0,
+            });
+            (
+                ActionKind::AddressReview,
+                format!(
+                    "The request has {} unresolved review threads out of {}. Read each unresolved thread on the platform, judge it on its merits, then fix the cause or reply with your reasoning. Comments, threads and approvals prove neither that a problem is resolved nor that the request is approved; they are not a completion criterion and do not authorize merging. Passing checks do not clear them, and review and merge remain separate native facts. Refresh native evidence before acting.",
+                    review.unresolved, review.total
+                ),
+                Some(format!("specgit pr --status --request {request_id} --json")),
+                false,
+                Vec::new(),
+            )
+        }
         EventState::IdentityChanged => (
             ActionKind::ReconcileSubscription,
             "The selected worktree, source, head, or target changed. Reconcile the subscription identity, then refresh native evidence.".into(),
@@ -271,10 +287,16 @@ fn checks_action(
             )
         }
         EventState::ChecksPassed if evidence.request.as_ref().is_some_and(|request| !request.draft) => {
-            let message = if goal == Goal::Checks {
-                format!("The checks goal is satisfied, but this is not delivery completion. The request is ready for platform review. {merge_registration} Review approval and merge are separate native facts and are not inferred; verify them on the platform.")
+            // A known zero is not approval either; only an unreadable count needs a pointer.
+            let review_note = if evidence.review.is_none() {
+                " Unresolved review threads could not be read; check them on the platform."
             } else {
-                format!("For the lifecycle goal, checks passed and the request is ready for platform review. {merge_registration} Review approval and merge are separate native facts and are not inferred; verify them on the platform before treating delivery as complete.")
+                ""
+            };
+            let message = if goal == Goal::Checks {
+                format!("The checks goal is satisfied, but this is not delivery completion. The request is ready for platform review. {merge_registration} Review approval and merge are separate native facts and are not inferred; verify them on the platform.{review_note}")
+            } else {
+                format!("For the lifecycle goal, checks passed and the request is ready for platform review. {merge_registration} Review approval and merge are separate native facts and are not inferred; verify them on the platform before treating delivery as complete.{review_note}")
             };
             (
                 ActionKind::ReviewOrMergeOnPlatform,

@@ -155,7 +155,8 @@ impl Fixture {
                 v["method"] != "GET"
                     && !(v["method"] == "POST"
                         && v["endpoint"] == "graphql"
-                        && v["body"]["query"] == specgit::forge::github::CLOSING_ISSUES_QUERY)
+                        && (v["body"]["query"] == specgit::forge::github::CLOSING_ISSUES_QUERY
+                            || v["body"]["query"] == specgit::forge::github::REVIEW_THREADS_QUERY))
             })
             .count()
     }

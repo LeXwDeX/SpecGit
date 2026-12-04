@@ -18,3 +18,11 @@ pub fn prefix(repo: &Repository) -> String {
         Provider::Gitlab => gitlab_prefix(repo),
     }
 }
+
+/// GitLab discussions of one merge request. The list is paginated by the reader.
+pub fn gitlab_request_discussions(repo: &Repository, request: u64) -> String {
+    format!(
+        "{}/merge_requests/{request}/discussions",
+        gitlab_prefix(repo)
+    )
+}
