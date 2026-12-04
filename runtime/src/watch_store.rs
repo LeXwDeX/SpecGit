@@ -484,6 +484,19 @@ impl Store {
                 .filter(|e| e.fingerprint == fingerprint && !e.superseded)
             {
                 current.validated_at = at;
+                // An event written before the stable key existed has none. The
+                // same observation fills it in, and an acknowledgement it already
+                // holds becomes the remembered one, so an upgraded subscription
+                // gets the same suppression as a new one.
+                if state == EventState::ReviewFeedback
+                    && current.feedback_key.is_none()
+                    && feedback_key.is_some()
+                {
+                    current.feedback_key = feedback_key.clone();
+                    if current.acknowledged_at.is_some() {
+                        s.acknowledged_feedback = feedback_key;
+                    }
+                }
                 if let Some(next_step) = next_step {
                     current.next_action = next_step.message.clone();
                     current.next_step = Some(next_step);

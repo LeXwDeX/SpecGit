@@ -740,3 +740,56 @@ fn threads_that_come_back_after_acknowledgement_report_again() {
         assert_ne!(pending[0]["id"], id.as_str(), "{provider}");
     }
 }
+
+#[test]
+fn feedback_events_from_before_the_stable_key_are_upgraded_in_place() {
+    for provider in ["github", "gitlab"] {
+        for acknowledged_before in [false, true] {
+            let f = fixture(provider);
+            set_threads(&f, provider, &MIXED);
+            let first = f.run(&watch("lifecycle"));
+            let id = event(&first)["id"].as_str().unwrap().to_owned();
+            if acknowledged_before {
+                assert_eq!(inbox_ack(&f, &id)["status"], "acknowledged");
+            }
+            // Rewrite the state the way the previous CLI left it: no key anywhere.
+            let (path, mut state) = stored(&f);
+            for event in state["events"].as_array_mut().unwrap() {
+                event.as_object_mut().unwrap().remove("feedback_key");
+            }
+            state
+                .as_object_mut()
+                .unwrap()
+                .remove("acknowledged_feedback");
+            std::fs::write(&path, state.to_string()).unwrap();
+
+            // The unchanged observation refreshes the same event and fills the key.
+            let refreshed = f.run(&watch("lifecycle"));
+            let tag = format!("{provider} acknowledged_before={acknowledged_before}");
+            if acknowledged_before {
+                assert_eq!(refreshed["evidence"]["events"], json!([]), "{tag}");
+            } else {
+                assert_eq!(event(&refreshed)["id"], id.as_str(), "{tag}");
+                assert_eq!(inbox_ack(&f, &id)["status"], "acknowledged", "{tag}");
+            }
+            let (_, state) = stored(&f);
+            assert!(
+                state["events"][0]["feedback_key"].is_string(),
+                "{tag}: {state}"
+            );
+            assert!(state["acknowledged_feedback"].is_string(), "{tag}: {state}");
+
+            // An unrelated change replaces the event; the feedback is not offered again.
+            f.edit(|state| {
+                if provider == "github" {
+                    state["requests"][0]["auto_merge"] =
+                        json!({"merge_method":"squash","enabled_by":{"id":99}});
+                } else {
+                    state["requests"][0]["merge_when_pipeline_succeeds"] = json!(true);
+                }
+            });
+            let flipped = f.run(&watch("lifecycle"));
+            assert_eq!(flipped["evidence"]["events"], json!([]), "{tag}: {flipped}");
+        }
+    }
+}
