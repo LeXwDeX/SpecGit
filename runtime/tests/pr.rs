@@ -359,7 +359,7 @@ fn assert_observe_request_next_action(report: &Value) {
     let remedy = action["remedy"].as_str().unwrap();
     assert!(remedy.contains("review"), "{remedy}");
     if report["evidence"]["request"]["draft"] == true {
-        // A bounded watch on a draft only waits, so the draft form must not offer
+        // A bounded watch on a draft does not return when checks pass, so the draft form must not offer
         // an executable command; the remedy still spells out the later command.
         assert!(action["command"].is_null(), "{report}");
         assert!(

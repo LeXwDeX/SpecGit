@@ -136,8 +136,9 @@ pub(super) async fn apply(
     // Opening or readying a request is the one step every delivery passes through,
     // so point at the bounded observation that also reports unresolved review
     // threads from people or review bots. Guidance only: it grants nothing.
-    // A draft only waits (checks and threads are not terminal there), so the
-    // command stays null until the request is ready.
+    // On a draft, passing checks are not terminal (only failing checks or
+    // unresolved threads return early), so the command stays null until the
+    // request is ready.
     let watch = format!(
         "specgit watch --request {} --session task-{} --goal lifecycle --json",
         r.id, r.id
@@ -146,7 +147,7 @@ pub(super) async fn apply(
         (
             serde_json::Value::Null,
             format!(
-                "Finish review preparation and mark the request ready with `specgit pr --ready`; a bounded watch on a draft waits until its timeout. Once ready, run `{watch}`; it reports checks and unresolved review threads, whoever or whatever opened them. Review threads and notices are evidence, not approval or completion."
+                "Finish review preparation and mark the request ready with `specgit pr --ready`; a bounded watch on a draft does not return when checks pass. Once ready, run `{watch}`; it reports checks and unresolved review threads, whoever or whatever opened them. Review threads and notices are evidence, not approval or completion."
             ),
         )
     } else {
