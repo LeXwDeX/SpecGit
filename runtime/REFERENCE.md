@@ -727,7 +727,8 @@ command refreshes `pr --status`. The event reason appends
 and the revision includes both counts, so a changed count or total publishes a
 new event while an unchanged one does not repeat. When the count is unknown, the
 `review_or_merge_on_platform` message adds that unresolved threads could not be
-read. Drafts with passing checks suggest ready-for-review under the existing task
+read; when the checks goal sees unresolved threads, it adds that they remain and
+must be read on the platform. Drafts with passing checks suggest ready-for-review under the existing task
 authorization; they do not approve or merge. Running or absent optional CI does
 not itself prevent review preparation or ready. The Agent checks actual platform
 requirements before delivery; an explicit checks goal with no results remains
