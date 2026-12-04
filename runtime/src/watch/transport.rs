@@ -77,18 +77,24 @@ async fn observe(
         }
     };
     // A failed review read must not flip the event between known and unknown.
-    super::carry::carry_review(&mut assessment, known_review, watch_store::now());
-    (
-        normalized(
-            &assessment,
-            context,
-            identity.goal,
-            identity.request,
-            cycle.digest.as_deref(),
-        ),
-        persistence_failure,
-        retired,
-    )
+    let carried = super::carry::carry_review(&mut assessment, known_review, watch_store::now());
+    let mut observation = normalized(
+        &assessment,
+        context,
+        identity.goal,
+        identity.request,
+        cycle.digest.as_deref(),
+    );
+    if carried {
+        // The reused count is not a fresh read: keep the pointer an unknown count
+        // gets. The guidance is outside the fingerprint, so no new event follows.
+        append_bounded(
+            &mut observation.next_step.message,
+            " The latest review thread read failed, so these counts come from an earlier read; check the threads on the platform.",
+            watch_store::NEXT_ACTION_MAX_BYTES,
+        );
+    }
+    (observation, persistence_failure, retired)
 }
 
 /// A verified merged read of this checkpoint's own request retires it. A failed
@@ -233,14 +239,21 @@ pub(super) async fn subscribe(
             observation.terminal = true;
         }
         finish_poll(&process, deadline, &mut observation);
+        // A refresh or the deadline may have replaced the review_feedback state;
+        // only a review_feedback event carries the key an acknowledgement refers to.
+        let feedback_key = observation
+            .feedback_key
+            .take()
+            .filter(|_| observation.state == EventState::ReviewFeedback);
         let state = store.publish_next_action(
             observation.revision,
             observation.state.clone(),
             observation.reason,
             observation.next_step,
             watch_store::Remembered {
-                feedback_key: observation.feedback_key,
+                feedback_key,
                 known_review: known_review.clone(),
+                forgets_feedback: observation.forgets_feedback,
             },
             watch_store::now(),
         )?;
@@ -484,6 +497,7 @@ async fn current_observation(
                 unknown_checks: false,
                 same_source_mismatch: false,
                 feedback_key: None,
+                forgets_feedback: false,
             },
             None,
             false,

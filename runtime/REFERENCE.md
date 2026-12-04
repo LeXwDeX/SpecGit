@@ -603,7 +603,8 @@ exception so that a flaky read does not flood the event outbox: when a read of
 the same open request head fails after an earlier read succeeded, it reuses that
 last successful count for at most 600 seconds, so the event reason and evidence
 digest do not flip between known and unknown and publish a new event on each
-flip. A failure that lasts longer reports unknown again, a new head or a settled
+flip; the action message then says that the latest read failed and the counts
+come from an earlier read. A failure that lasts longer reports unknown again, a new head or a settled
 request forgets the count, and `pr --status` never reuses a count. Merged and closed
 requests are not read. The fact is evidence only: it never enters completion
 (`completed` still needs the native closing set), merge eligibility or approval,
@@ -729,10 +730,15 @@ another state is reached or the deadline expires. A changed count, head or
 checks result is a new, unacknowledged event and returns once more. The memory
 of the acknowledged state is kept in the subscription until the current
 `review_feedback` event is acknowledged again (a receipt for a superseded one
-does not replace it) or the request is observed closed, and it survives a
-`timed_out` event, so the next bounded `watch` does not return at once for
-threads that still nobody resolved; a reopened request reports its threads
-again. The receipt
+does not replace it) or an observation reads another review state: other
+counts, head or checks, no unresolved thread, or the request merged or closed.
+An unknown count and an unrelated event keep it, so it survives a `timed_out`
+event and the next bounded `watch` does not return at once for threads that
+still nobody resolved; threads that come back after they were resolved, and a
+request reopened after a watch observed it closed, report again. A close and
+reopen that no watch observed is not seen. The counts are the only review fact
+in the key, so a reply in a thread that stays unresolved, or one thread resolved
+while another reopens, does not report again. The receipt
 remains a transport receipt: it does not prove that a person read the threads or
 that they were addressed, and `watch --once` and `inbox` still report the
 `review_feedback` status with no pending event. The checks goal never reports it: it waits for CI
@@ -748,8 +754,8 @@ command refreshes `pr --status`. The event reason appends
 `native_review_threads_unresolved: <unresolved> of <total>` for open requests,
 and the revision includes both counts, so a changed count or total publishes a
 new event while an unchanged one does not repeat. The watch state file gains two
-optional fields written only when needed, `known_review` (the last successful
-read for one head) and `acknowledged_feedback` (the key of the last acknowledged
+optional fields, `known_review` (the last successful read for one head, written
+by every poll that reads the threads) and `acknowledged_feedback` (the key of the last acknowledged
 `review_feedback` event, also stored as its optional `feedback_key`); the state version stays 2, and an older
 CLI rejects a state that holds either field as a malformed subscription, so
 update the shared CLI first. When the count is unknown, the

@@ -18,15 +18,17 @@ pub(super) const CARRY_SECONDS: u64 = 600;
 /// Remember a successful review read, or reuse the remembered one for a failed
 /// read of the same open request head within [`CARRY_SECONDS`]. Unknown is never
 /// turned into zero, and a settled request or a new head forgets the value.
+/// Returns whether the evidence now holds a reused count, which the caller must
+/// not present as a fresh read.
 pub(super) fn carry_review(
     assessment: &mut NativeObservation,
     known: &mut Option<KnownReview>,
     now: u64,
-) {
+) -> bool {
     let Some(request) = assessment.evidence.request.as_ref() else {
         // No request was observed (an unavailable read): there is nothing to
         // compare, so keep what is remembered for the next poll.
-        return;
+        return false;
     };
     // Only a settled request or a new head forgets the value. A transitional
     // status of the same open request (such as a locked merge request) keeps it.
@@ -35,7 +37,7 @@ pub(super) fn carry_review(
         *known = None;
     }
     if assessment.status != Status::Open {
-        return;
+        return false;
     }
     match assessment.evidence.review {
         Some(review) => {
@@ -44,16 +46,20 @@ pub(super) fn carry_review(
                 review,
                 read_at: now,
             });
+            false
         }
         None => {
-            if let Some(remembered) = known {
-                // A read time in the future (a clock set back) has no known age,
-                // so it is not reused rather than reused without bound.
-                if remembered.read_at <= now && now - remembered.read_at <= CARRY_SECONDS {
-                    assessment.evidence.review = Some(remembered.review);
-                } else {
-                    *known = None;
-                }
+            let Some(remembered) = known else {
+                return false;
+            };
+            // A read time in the future (a clock set back) has no known age, so
+            // it is not reused rather than reused without bound.
+            if remembered.read_at <= now && now - remembered.read_at <= CARRY_SECONDS {
+                assessment.evidence.review = Some(remembered.review);
+                true
+            } else {
+                *known = None;
+                false
             }
         }
     }
@@ -104,12 +110,15 @@ mod tests {
     fn a_failed_read_reuses_the_last_success_of_the_same_head() {
         let mut known = None;
         let mut first = open("a", Some(TWO_OF_THREE));
-        carry_review(&mut first, &mut known, 100);
+        assert!(!carry_review(&mut first, &mut known, 100), "a fresh read");
         assert_eq!(first.evidence.review, Some(TWO_OF_THREE));
         assert_eq!(known.as_ref().map(|k| k.read_at), Some(100));
 
         let mut failed = open("a", None);
-        carry_review(&mut failed, &mut known, 100 + CARRY_SECONDS);
+        assert!(
+            carry_review(&mut failed, &mut known, 100 + CARRY_SECONDS),
+            "a reused count is reported as reused"
+        );
         assert_eq!(failed.evidence.review, Some(TWO_OF_THREE));
         // Reusing a value is not a new read: the age keeps counting from 100.
         assert_eq!(known.as_ref().map(|k| k.read_at), Some(100));
@@ -120,7 +129,7 @@ mod tests {
         let mut known = None;
         carry_review(&mut open("a", Some(TWO_OF_THREE)), &mut known, 100);
         let mut failed = open("a", None);
-        carry_review(&mut failed, &mut known, 101 + CARRY_SECONDS);
+        assert!(!carry_review(&mut failed, &mut known, 101 + CARRY_SECONDS));
         assert_eq!(failed.evidence.review, None, "unknown, never zero");
         assert!(known.is_none(), "an expired value is dropped");
     }

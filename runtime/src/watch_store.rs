@@ -159,8 +159,11 @@ pub struct Lease {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct KnownReview {
+    /// The request head the counts were read for.
     pub head: String,
+    /// The counts of that read.
     pub review: ReviewThreads,
+    /// Unix seconds of that read; a reuse does not refresh it.
     pub read_at: u64,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -176,9 +179,11 @@ pub struct State {
     /// state that holds it as a malformed subscription.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known_review: Option<KnownReview>,
-    /// Fingerprint of the last `review_feedback` event that was acknowledged. An
-    /// observation with the same fingerprint is the state the Agent already
-    /// received, so it is recorded as acknowledged and does not end a watch.
+    /// `feedback_key` of the last current `review_feedback` event that was
+    /// acknowledged. An observation with the same key is the state the Agent
+    /// already received, so it is recorded as acknowledged and does not end a
+    /// watch. Another review state, a known zero count or a settled request
+    /// clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acknowledged_feedback: Option<String>,
 }
@@ -253,6 +258,9 @@ pub struct Remembered {
     pub feedback_key: Option<String>,
     /// The last successful review read; replaces the stored one, even by nothing.
     pub known_review: Option<KnownReview>,
+    /// The observation ends any acknowledged feedback: the request is merged or
+    /// closed, or its threads were read with none unresolved.
+    pub forgets_feedback: bool,
 }
 /// One observation to record. `known_review` is `None` to leave the remembered
 /// review counts alone and `Some` to replace them, including with nothing.
@@ -263,6 +271,7 @@ struct Publication {
     next_action: String,
     next_step: Option<NextAction>,
     feedback_key: Option<String>,
+    forgets_feedback: bool,
     known_review: Option<Option<KnownReview>>,
 }
 pub struct Store {
@@ -407,6 +416,7 @@ impl Store {
                 next_action,
                 next_step: None,
                 feedback_key: None,
+                forgets_feedback: false,
                 known_review: None,
             },
             at,
@@ -429,6 +439,7 @@ impl Store {
                 next_action: next_step.message.clone(),
                 next_step: Some(next_step),
                 feedback_key: remembered.feedback_key,
+                forgets_feedback: remembered.forgets_feedback,
                 known_review: Some(remembered.known_review),
             },
             at,
@@ -447,6 +458,7 @@ impl Store {
             next_action,
             next_step,
             feedback_key,
+            forgets_feedback,
             known_review,
         } = publication;
         let fingerprint = assets::hash(
@@ -492,9 +504,11 @@ impl Store {
             let received = state == EventState::ReviewFeedback
                 && feedback_key.is_some()
                 && s.acknowledged_feedback == feedback_key;
-            // A closed request ends this lifecycle: a reopened request with the
-            // same threads is new feedback, not the state the Agent acknowledged.
-            if state == EventState::ClosedUnmerged {
+            // Any other review state ends the acknowledged one: other counts, no
+            // unresolved thread or a settled request. Threads that come back, or a
+            // reopened request, are new feedback and report again. An unknown
+            // count or an unrelated event such as `timed_out` keeps it.
+            if !received && (forgets_feedback || state == EventState::ReviewFeedback) {
                 s.acknowledged_feedback = None;
             }
             s.sequence = s.sequence.checked_add(1).ok_or_else(invalid)?;

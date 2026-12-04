@@ -1,7 +1,7 @@
 //! Compose bounded transport facts from pure state classification and next-action policy.
 use super::{actions, classification, projection};
 use crate::{
-    observation::{CheckOutcome, Observation as NativeObservation},
+    observation::{CheckOutcome, Observation as NativeObservation, Status},
     project::Context,
     watch_store::{ActionKind, EventState, Goal, Identity, NextAction, Revision},
 };
@@ -17,6 +17,9 @@ pub(super) struct Observation {
     pub same_source_mismatch: bool,
     /// Set for `review_feedback` only; see `projection::feedback_key`.
     pub feedback_key: Option<String>,
+    /// The native facts end any acknowledged review feedback: the request is
+    /// settled, or its review threads were read with none unresolved.
+    pub forgets_feedback: bool,
 }
 
 pub(super) fn normalized(
@@ -39,6 +42,11 @@ pub(super) fn normalized(
     let next_step = actions::next_step(assessment, goal, request_id, &state);
     let feedback_key = (state == EventState::ReviewFeedback)
         .then(|| projection::feedback_key(assessment, &revision.head));
+    // An unknown count says nothing, so only a known count of zero or a settled
+    // request ends the acknowledged feedback; threads that come back report again.
+    let forgets_feedback = request.is_some_and(|r| matches!(r.state.as_str(), "merged" | "closed"))
+        || (assessment.status == Status::Open
+            && evidence.review.is_some_and(|review| review.unresolved == 0));
     Observation {
         revision,
         state,
@@ -48,6 +56,7 @@ pub(super) fn normalized(
         retryable,
         unknown_checks,
         feedback_key,
+        forgets_feedback,
         same_source_mismatch: request.is_some_and(|r| {
             evidence
                 .project_id

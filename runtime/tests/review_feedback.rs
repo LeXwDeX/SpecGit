@@ -715,3 +715,28 @@ fn a_failed_read_reuses_the_last_count_only_within_the_window() {
         assert!(state["known_review"].is_null() || state["known_review"]["read_at"] != 1);
     }
 }
+
+#[test]
+fn threads_that_come_back_after_acknowledgement_report_again() {
+    for provider in ["github", "gitlab"] {
+        let f = fixture(provider);
+        set_threads(&f, provider, &MIXED);
+        let first = f.run(&watch("lifecycle"));
+        let id = event(&first)["id"].as_str().unwrap().to_owned();
+        // The Agent resolves the threads, then acknowledges the event it handled.
+        let resolved: Vec<_> = MIXED.iter().map(|(by, _)| (*by, true)).collect();
+        set_threads(&f, provider, &resolved);
+        assert_eq!(inbox_ack(&f, &id)["status"], "acknowledged");
+        let clean = f.run(&watch("lifecycle"));
+        assert_eq!(clean["status"], "checks_passed", "{provider}: {clean}");
+        // A reviewer reopens the same threads: the counts equal the acknowledged
+        // ones, but the Agent never received this return of the feedback.
+        set_threads(&f, provider, &MIXED);
+        let back = f.run(&watch("lifecycle"));
+        assert_eq!(back["status"], "review_feedback", "{provider}: {back}");
+        let pending = back["evidence"]["events"].as_array().unwrap();
+        assert_eq!(pending.len(), 1, "{provider}: offered again: {back}");
+        assert_eq!(pending[0]["state"], "review_feedback", "{provider}: {back}");
+        assert_ne!(pending[0]["id"], id.as_str(), "{provider}");
+    }
+}
