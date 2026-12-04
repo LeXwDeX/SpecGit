@@ -187,6 +187,15 @@ pub enum AutoMerge {
     Unknown,
 }
 
+/// Review threads of one open request as the platform reports them: only
+/// resolvable threads that another account started are counted. The count says
+/// nothing about who reviewed, whether a bot or a person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ReviewThreads {
+    pub unresolved: u64,
+    pub total: u64,
+}
+
 #[derive(Debug, serde::Serialize)]
 pub struct Flow {
     pub target: String,

@@ -347,6 +347,30 @@ fn gitlab_locked_candidate_blocks_mutations_but_previews_unknown_identity() {
     assert_eq!(f.state()["requests"], requests, "{update}");
 }
 
+fn assert_observe_request_next_action(report: &Value) {
+    let id = report["evidence"]["request"]["id"].as_u64().unwrap();
+    let actions = report["next_actions"].as_array().unwrap();
+    let action = actions
+        .iter()
+        .find(|a| a["kind"] == "observe_request_lifecycle")
+        .unwrap_or_else(|| panic!("missing observe_request_lifecycle: {report}"));
+    assert_eq!(action["request"], id, "{report}");
+    let watch = format!("specgit watch --request {id} --session task-{id} --goal lifecycle --json");
+    let remedy = action["remedy"].as_str().unwrap();
+    assert!(remedy.contains("review"), "{remedy}");
+    if report["evidence"]["request"]["draft"] == true {
+        // A bounded watch on a draft does not return when checks pass, so the draft form must not offer
+        // an executable command; the remedy still spells out the later command.
+        assert!(action["command"].is_null(), "{report}");
+        assert!(
+            remedy.contains("pr --ready") && remedy.contains(&watch),
+            "{remedy}"
+        );
+    } else {
+        assert_eq!(action["command"], watch, "{report}");
+    }
+}
+
 #[test]
 fn both_forges_create_draft_with_all_references_then_ready_without_push_or_dummy_commit() {
     for provider in ["github", "gitlab"] {
@@ -360,6 +384,7 @@ fn both_forges_create_draft_with_all_references_then_ready_without_push_or_dummy
         let r = f.run(&["pr"]);
         assert_eq!(r["exit"], 0, "{r}");
         assert_eq!(r["status"], "draft");
+        assert_observe_request_next_action(&r);
         let body = r["evidence"]["request"]["body"].as_str().unwrap();
         assert!(body.contains("Closes #1") && body.contains("Closes #2"));
         assert_eq!(r["evidence"]["request"]["labels"], json!(["kind::feat"]));
@@ -370,6 +395,7 @@ fn both_forges_create_draft_with_all_references_then_ready_without_push_or_dummy
         let r = f.run(&["pr", "--ready"]);
         assert_eq!(r["exit"], 0, "{r}");
         assert_eq!(r["evidence"]["request"]["draft"], false);
+        assert_observe_request_next_action(&r);
         assert_eq!(
             Command::new("git")
                 .current_dir(&f.root)

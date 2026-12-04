@@ -128,11 +128,41 @@ pub(super) async fn apply(
     );
     lock.save(&selected)?;
     effects.applied(local_effect);
-    Ok(Report::success(
+    let mut report = Report::success(
         "pr",
         if r.draft { "draft" } else { "bound" },
         serde_json::json!({"request":r,"selection":selected,"issues":issues,"flow":crate::init::flow(&w.facts,Some(&w.target)),"body_concurrency":"prewrite_read_and_readback"}),
-    ))
+    );
+    // Opening or readying a request is the one step every delivery passes through,
+    // so point at the bounded observation that also reports unresolved review
+    // threads from people or review bots. Guidance only: it grants nothing.
+    // On a draft, passing checks are not terminal (only failing checks or
+    // unresolved threads return early), so the command stays null until the
+    // request is ready.
+    let watch = format!(
+        "specgit watch --request {} --session task-{} --goal lifecycle --json",
+        r.id, r.id
+    );
+    let (command, remedy) = if r.draft {
+        (
+            serde_json::Value::Null,
+            format!(
+                "Finish review preparation and mark the request ready with `specgit pr --ready`; a bounded watch on a draft does not return when checks pass. Once ready, run `{watch}`; it reports checks and unresolved review threads, whoever or whatever opened them. Review threads and notices are evidence, not approval or completion."
+            ),
+        )
+    } else {
+        (
+            serde_json::Value::String(watch),
+            "Observe this request with bounded watch. It reports checks and unresolved review threads, whoever or whatever opened them; read and judge any review feedback it reports. Review threads and notices are evidence, not approval or completion.".to_owned(),
+        )
+    };
+    report.next_actions.push(serde_json::json!({
+        "kind":"observe_request_lifecycle",
+        "request":r.id,
+        "command":command,
+        "remedy":remedy
+    }));
+    Ok(report)
 }
 
 async fn create_request(

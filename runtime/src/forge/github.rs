@@ -1,6 +1,11 @@
-use super::protocol::{WriteTransport, id, malformed, text};
+use super::{
+    protocol::{WriteTransport, id, malformed, text},
+    review_identity, review_malformed,
+};
 use crate::{
-    delivery_model::{CandidateRead, CandidateSearch, HistoryIssue, Issue, PullRequest},
+    delivery_model::{
+        CandidateRead, CandidateSearch, HistoryIssue, Issue, PullRequest, ReviewThreads,
+    },
     diagnostic::{Code, Diagnostic},
     forge_read::{ForgeRead, Pagination, encode},
     identity::Repository,
@@ -627,7 +632,7 @@ fn branches_route(repo: &Repository) -> String {
     format!("{}/branches", prefix(repo))
 }
 
-pub use crate::forge_read::CLOSING_ISSUES_QUERY;
+pub use crate::forge_read::{CLOSING_ISSUES_QUERY, REVIEW_THREADS_QUERY};
 
 /// Every closing-reference node of the request, by Issue ID, once the whole set
 /// is proven complete and same-project. Facts are decoded later by `closing_fact`.
@@ -657,21 +662,8 @@ pub(super) async fn closing_nodes(
         if let Some(errors) = value.get("errors") {
             let errors = errors.as_array().ok_or_else(super::closing_malformed)?;
             if !errors.is_empty() {
-                let code = if errors.iter().any(|e| e["type"] == "FORBIDDEN") {
-                    Code::PermissionDenied
-                } else if errors.iter().any(|e| e["type"] == "NOT_FOUND") {
-                    Code::AmbiguousNotFound
-                } else if errors.iter().any(|e| e["type"] == "RATE_LIMITED") {
-                    Code::RateLimited
-                } else if errors.iter().any(|e| {
-                    e["type"] == "undefinedField" || e["extensions"]["code"] == "undefinedField"
-                }) {
-                    Code::UnsupportedOperation
-                } else {
-                    Code::MalformedResponse
-                };
                 return Err(Diagnostic::new(
-                    code,
+                    graphql_error_code(errors),
                     "closing_issues",
                     "GitHub did not return a complete closing-reference query result.",
                     "Inspect GraphQL field support and repository permissions; partial data is not complete native association evidence.",
@@ -809,4 +801,155 @@ fn closing_repository(
         return Err(super::closing_identity());
     }
     Ok(())
+}
+
+/// The failure class of a non-empty GraphQL `errors` array.
+fn graphql_error_code(errors: &[Value]) -> Code {
+    if errors.iter().any(|e| e["type"] == "FORBIDDEN") {
+        Code::PermissionDenied
+    } else if errors.iter().any(|e| e["type"] == "NOT_FOUND") {
+        Code::AmbiguousNotFound
+    } else if errors.iter().any(|e| e["type"] == "RATE_LIMITED") {
+        Code::RateLimited
+    } else if errors
+        .iter()
+        .any(|e| e["type"] == "undefinedField" || e["extensions"]["code"] == "undefinedField")
+    {
+        Code::UnsupportedOperation
+    } else {
+        Code::MalformedResponse
+    }
+}
+
+/// The login of a GraphQL `Actor`, `None` for a deleted account. Any other
+/// shape is malformed, so an unreadable author never counts as another account.
+fn review_author(actor: Option<&Value>) -> Result<Option<String>, Diagnostic> {
+    match actor {
+        Some(Value::Null) => Ok(None),
+        Some(actor) => Ok(Some(
+            actor
+                .get("login")
+                .and_then(Value::as_str)
+                .filter(|login| !login.is_empty())
+                .ok_or_else(review_malformed)?
+                .to_owned(),
+        )),
+        None => Err(review_malformed()),
+    }
+}
+
+/// Count the resolvable review threads of one request that another account
+/// started. GitHub's REST API exposes no resolution state, so this reads the
+/// fixed `reviewThreads` query to the end of its bounded pages. A GraphQL error,
+/// partial data, another identity or a missing field is an `Err`, never zero.
+pub(super) async fn review_threads(
+    reader: &ForgeRead,
+    repo: &Repository,
+    project_id: u64,
+    request_id: u64,
+) -> Result<ReviewThreads, Diagnostic> {
+    use std::collections::BTreeSet;
+    let (owner, name) = repo.path.split_once('/').ok_or_else(review_identity)?;
+    if owner.is_empty() || name.is_empty() || name.contains('/') || request_id > i32::MAX as u64 {
+        return Err(Diagnostic::input(
+            "A GitHub owner/repository and bounded request number are required.",
+        ));
+    }
+    let mut after: Option<String> = None;
+    let mut cursors = BTreeSet::new();
+    let mut counted = ReviewThreads {
+        unresolved: 0,
+        total: 0,
+    };
+    for _ in 0..10 {
+        let value = reader
+            .github_review_threads_page(owner, name, request_id, after.as_deref())
+            .await?;
+        if let Some(errors) = value.get("errors") {
+            let errors = errors.as_array().ok_or_else(review_malformed)?;
+            if !errors.is_empty() {
+                return Err(Diagnostic::new(
+                    graphql_error_code(errors),
+                    "review_threads",
+                    "GitHub did not return a complete review-thread query result.",
+                    "Inspect GraphQL field support and repository permissions; partial data is not complete review evidence.",
+                ));
+            }
+        }
+        let repository = value
+            .pointer("/data/repository")
+            .ok_or_else(review_malformed)?;
+        let same_repository = repository
+            .get("databaseId")
+            .and_then(Value::as_u64)
+            .is_some_and(|id| id == project_id)
+            && repository
+                .get("nameWithOwner")
+                .and_then(Value::as_str)
+                .is_some_and(|name| name.eq_ignore_ascii_case(&repo.path));
+        if !same_repository {
+            return Err(review_identity());
+        }
+        let request = repository.get("pullRequest").ok_or_else(review_malformed)?;
+        if request.get("number").and_then(Value::as_u64) != Some(request_id) {
+            return Err(review_identity());
+        }
+        let request_author = review_author(request.get("author"))?;
+        let connection = request.get("reviewThreads").ok_or_else(review_malformed)?;
+        let nodes = connection
+            .get("nodes")
+            .and_then(Value::as_array)
+            .filter(|nodes| nodes.len() <= 100)
+            .ok_or_else(review_malformed)?;
+        for node in nodes {
+            let resolved = node
+                .get("isResolved")
+                .and_then(Value::as_bool)
+                .ok_or_else(review_malformed)?;
+            let comments = node
+                .pointer("/comments/nodes")
+                .and_then(Value::as_array)
+                .filter(|comments| comments.len() <= 1)
+                .ok_or_else(review_malformed)?;
+            let starter = match comments.first() {
+                Some(comment) => review_author(comment.get("author"))?,
+                None => None,
+            };
+            // The request's own account answers its reviewers; that is not feedback.
+            if starter.is_some()
+                && request_author.as_deref().is_some_and(|author| {
+                    starter
+                        .as_deref()
+                        .is_some_and(|starter| starter.eq_ignore_ascii_case(author))
+                })
+            {
+                continue;
+            }
+            counted.total += 1;
+            counted.unresolved += u64::from(!resolved);
+        }
+        let page = connection.get("pageInfo").ok_or_else(review_malformed)?;
+        let more = page
+            .get("hasNextPage")
+            .and_then(Value::as_bool)
+            .ok_or_else(review_malformed)?;
+        if !more {
+            return Ok(counted);
+        }
+        let cursor = page
+            .get("endCursor")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && s.len() <= 1024 && !s.chars().any(char::is_control))
+            .ok_or_else(review_malformed)?;
+        if nodes.is_empty() || !cursors.insert(cursor.to_owned()) {
+            return Err(review_malformed());
+        }
+        after = Some(cursor.to_owned());
+    }
+    Err(Diagnostic::new(
+        Code::OutputLimit,
+        "review_threads",
+        "Native review threads exceed the complete read budget.",
+        "Inspect the remaining native review threads; this partial response does not establish the count.",
+    ))
 }

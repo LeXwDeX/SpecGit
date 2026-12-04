@@ -41,7 +41,7 @@ pub enum CheckOutcome {
     Completed,
     Failed,
 }
-pub use crate::delivery_model::AutoMerge;
+pub use crate::delivery_model::{AutoMerge, ReviewThreads};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AssociationSource {
@@ -98,6 +98,10 @@ pub struct Evidence {
     pub association_discrepancies: Vec<u64>,
     pub checks: Option<Vec<Check>>,
     pub auto_merge: Option<AutoMerge>,
+    /// Unresolved review threads of an open request. `None` is unknown or not
+    /// read, never "no review". It never enters completion or merge eligibility.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewThreads>,
     pub close_issues_after_merge: bool,
 }
 #[derive(Debug)]

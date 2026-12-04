@@ -1,6 +1,11 @@
-use super::protocol::{WriteTransport, id, malformed, text};
+use super::{
+    protocol::{WriteTransport, id, malformed, text},
+    review_malformed,
+};
 use crate::{
-    delivery_model::{CandidateRead, CandidateSearch, HistoryIssue, Issue, PullRequest},
+    delivery_model::{
+        CandidateRead, CandidateSearch, HistoryIssue, Issue, PullRequest, ReviewThreads,
+    },
     diagnostic::{Code, Diagnostic},
     forge_read::{ForgeRead, encode},
     identity::Repository,
@@ -562,4 +567,87 @@ pub(super) fn closing_fact(
     project_id: u64,
 ) -> Result<(Issue, Option<String>), Diagnostic> {
     Ok((issue_value(row, project_id)?, None))
+}
+
+/// The merge request author's user ID, the account whose own threads are not feedback.
+pub(super) fn request_author_id(raw: &Value) -> Result<u64, Diagnostic> {
+    raw.pointer("/author/id")
+        .and_then(Value::as_u64)
+        .filter(|id| *id > 0)
+        .ok_or_else(review_malformed)
+}
+
+/// Count the resolvable discussions of one merge request that another account
+/// started. All pages are read; a page budget overrun or a malformed row is an
+/// `Err`, never a smaller count.
+/// https://docs.gitlab.com/api/discussions/#list-project-merge-request-discussion-items
+pub(super) async fn review_threads(
+    reader: &ForgeRead,
+    repo: &Repository,
+    request_id: u64,
+    author_id: u64,
+) -> Result<ReviewThreads, Diagnostic> {
+    let rows = reader
+        .list(
+            &crate::forge_routes::gitlab_request_discussions(repo, request_id),
+            None,
+            10,
+        )
+        .await?;
+    review_threads_from_rows(&rows, author_id)
+}
+
+/// A discussion counts when its first note is a user's resolvable note started by
+/// another account. It is unresolved while any resolvable note is unresolved.
+/// System notes and plain (non-resolvable) comments are not review threads.
+pub(crate) fn review_threads_from_rows(
+    rows: &[Value],
+    author_id: u64,
+) -> Result<ReviewThreads, Diagnostic> {
+    let mut ids = std::collections::BTreeSet::new();
+    let mut counted = ReviewThreads {
+        unresolved: 0,
+        total: 0,
+    };
+    for row in rows {
+        let discussion = row
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(review_malformed)?;
+        if !ids.insert(discussion) {
+            return Err(review_malformed());
+        }
+        let notes = row
+            .get("notes")
+            .and_then(Value::as_array)
+            .filter(|notes| !notes.is_empty())
+            .ok_or_else(review_malformed)?;
+        let flag = |note: &Value, key: &str| {
+            note.get(key)
+                .and_then(Value::as_bool)
+                .ok_or_else(review_malformed)
+        };
+        let first = &notes[0];
+        if flag(first, "system")? || !flag(first, "resolvable")? {
+            continue;
+        }
+        let starter = first
+            .pointer("/author/id")
+            .and_then(Value::as_u64)
+            .filter(|id| *id > 0)
+            .ok_or_else(review_malformed)?;
+        if starter == author_id {
+            continue;
+        }
+        let mut resolved = true;
+        for note in notes {
+            if flag(note, "resolvable")? {
+                resolved &= flag(note, "resolved")?;
+            }
+        }
+        counted.total += 1;
+        counted.unresolved += u64::from(!resolved);
+    }
+    Ok(counted)
 }

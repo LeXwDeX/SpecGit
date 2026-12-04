@@ -562,7 +562,10 @@ impl Process {
 fn is_native_read(operation: &str) -> bool {
     matches!(
         operation,
-        "github_api_read" | "gitlab_api_read" | "github_closing_issues_read"
+        "github_api_read"
+            | "gitlab_api_read"
+            | "github_closing_issues_read"
+            | "github_review_threads_read"
     )
 }
 

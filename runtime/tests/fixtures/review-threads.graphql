@@ -1,0 +1,17 @@
+query SpecGitReviewThreads($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    databaseId
+    nameWithOwner
+    pullRequest(number: $number) {
+      number
+      author { login }
+      reviewThreads(first: 100, after: $after) {
+        nodes {
+          isResolved
+          comments(first: 1) { nodes { author { login } } }
+        }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}

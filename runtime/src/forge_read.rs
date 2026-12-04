@@ -41,6 +41,29 @@ pub const CLOSING_ISSUES_QUERY: &str = r#"query SpecGitClosingIssues($owner: Str
   }
 }"#;
 
+/// Fixed query for the review threads of one request. As with the closing query,
+/// callers can provide only typed variables. A thread's first comment carries the
+/// account that started it; the request's own account is read in the same query,
+/// so both logins come from one GraphQL namespace.
+/// https://docs.github.com/en/graphql/reference/pulls#pullrequestreviewthread
+pub const REVIEW_THREADS_QUERY: &str = r#"query SpecGitReviewThreads($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    databaseId
+    nameWithOwner
+    pullRequest(number: $number) {
+      number
+      author { login }
+      reviewThreads(first: 100, after: $after) {
+        nodes {
+          isResolved
+          comments(first: 1) { nodes { author { login } } }
+        }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}"#;
+
 #[derive(Clone)]
 pub struct ForgeRead {
     process: Process,
@@ -144,9 +167,51 @@ impl ForgeRead {
         number: u64,
         after: Option<&str>,
     ) -> Result<Value, Diagnostic> {
+        self.github_fixed_query_page(
+            "github_closing_issues_read",
+            CLOSING_ISSUES_QUERY,
+            owner,
+            name,
+            number,
+            after,
+        )
+        .await
+    }
+
+    /// Same fixed-query boundary as the closing read: it can only read the
+    /// review threads of one request.
+    pub(crate) async fn github_review_threads_page(
+        &self,
+        owner: &str,
+        name: &str,
+        number: u64,
+        after: Option<&str>,
+    ) -> Result<Value, Diagnostic> {
+        self.github_fixed_query_page(
+            "github_review_threads_read",
+            REVIEW_THREADS_QUERY,
+            owner,
+            name,
+            number,
+            after,
+        )
+        .await
+    }
+
+    /// Private: only the two fixed constants above reach this transport, with
+    /// the same four validated variables.
+    async fn github_fixed_query_page(
+        &self,
+        operation: &'static str,
+        query: &'static str,
+        owner: &str,
+        name: &str,
+        number: u64,
+        after: Option<&str>,
+    ) -> Result<Value, Diagnostic> {
         if self.provider != Provider::Github {
             return Err(Diagnostic::input(
-                "GitHub closing-reference queries require a GitHub reader.",
+                "GitHub fixed GraphQL reads require a GitHub reader.",
             ));
         }
         if owner.is_empty()
@@ -159,22 +224,21 @@ impl ForgeRead {
             || after.is_some_and(|value| value.len() > 1024 || value.chars().any(char::is_control))
         {
             return Err(Diagnostic::input(
-                "Invalid bounded closing-reference query variables.",
+                "Invalid bounded GraphQL read query variables.",
             ));
         }
-        let mut request = Request::new(&self.executable, &self.cwd, "github_closing_issues_read")
-            .args([
-                "api",
-                "--hostname",
-                &self.host,
-                "--method",
-                "POST",
-                "--input",
-                "-",
-                "graphql",
-            ]);
+        let mut request = Request::new(&self.executable, &self.cwd, operation).args([
+            "api",
+            "--hostname",
+            &self.host,
+            "--method",
+            "POST",
+            "--input",
+            "-",
+            "graphql",
+        ]);
         request.input = serde_json::to_vec(&serde_json::json!({
-            "query": CLOSING_ISSUES_QUERY,
+            "query": query,
             "variables": {"owner":owner,"name":name,"number":number,"after":after},
         }))
         .map_err(|_| malformed())?;
@@ -182,7 +246,7 @@ impl ForgeRead {
         let value = crate::input::json(&output.stdout, self.process.limits.output_bytes, 32);
         if output.code != 0 {
             // gh can emit typed GraphQL errors and partial data with nonzero exit.
-            // Preserve those errors for protocol decoding, never the partial IDs.
+            // Preserve those errors for protocol decoding, never the partial data.
             if let Ok(value) = value
                 && value
                     .get("errors")
@@ -191,10 +255,7 @@ impl ForgeRead {
             {
                 return Ok(value);
             }
-            return Err(classify_failure(
-                "github_closing_issues_read",
-                &output.stderr,
-            ));
+            return Err(classify_failure(operation, &output.stderr));
         }
         value
     }

@@ -280,8 +280,25 @@ async fn inbox_inner(o: InboxOptions, process: Process, cwd: &Path) -> Result<Re
 
 #[cfg(test)]
 mod tests {
-    use super::{Options, timing};
-    use crate::{config, watch_store::Goal};
+    use super::{Options, notification_enabled, timing};
+    use crate::{
+        config,
+        watch_store::{EventState, Goal},
+    };
+
+    #[test]
+    fn review_feedback_is_an_attention_notice() {
+        let attention = [config::Notification::Attention];
+        let completed = [config::Notification::Completed];
+        assert!(notification_enabled(
+            &EventState::ReviewFeedback,
+            &attention
+        ));
+        assert!(!notification_enabled(
+            &EventState::ReviewFeedback,
+            &completed
+        ));
+    }
 
     #[test]
     fn explicit_timing_values_override_project_observation_defaults() {

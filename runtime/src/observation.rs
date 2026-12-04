@@ -14,8 +14,8 @@ use std::{
 
 pub use crate::observation_model::{
     AssociationSource, AutoMerge, CheckOutcome, Evidence, IssueAssociation, IssueStateReason,
-    LocalApplicability, LocalApplicabilityReason, LocalApplicabilityStatus, Observation, Status,
-    describe,
+    LocalApplicability, LocalApplicabilityReason, LocalApplicabilityStatus, Observation,
+    ReviewThreads, Status, describe,
 };
 
 fn changed() -> Diagnostic {
@@ -90,6 +90,7 @@ pub(crate) struct Collected {
     /// is read on its own and read again by `verify`.
     single_reads: Vec<IssueFact>,
     checks: Option<Vec<crate::delivery_model::Check>>,
+    review: Option<ReviewThreads>,
     pub(crate) assessment: Observation,
 }
 /// An Issue with its provider close reason.
@@ -141,12 +142,29 @@ impl Collected {
             return Err(changed());
         }
         w.unchanged().await?;
+        // Review threads change on their own, so a decision that rests on them
+        // is read twice like the checks. An unknown first read stays unknown,
+        // and a failed readback makes the optional fact unknown instead of
+        // discarding the rest of the verified observation.
+        let mut review_unknown = false;
+        if let Some(review) = self.review {
+            match forge::review_threads(&w.reader, repo, &self.request).await {
+                Ok(fresh) if fresh != review => return Err(changed()),
+                Ok(_) => {}
+                Err(d) if d.code == Code::Cancelled => return Err(d),
+                Err(_) => review_unknown = true,
+            }
+        }
         if let Some(checks) = &self.checks
             && forge::checks(&w.reader, repo, &self.request).await? != *checks
         {
             return Err(changed());
         }
-        Ok(self.assessment)
+        let mut assessment = self.assessment;
+        if review_unknown {
+            assessment.evidence.review = None;
+        }
+        Ok(assessment)
     }
 }
 pub(crate) async fn collect(
@@ -344,10 +362,19 @@ async fn collect_in_scope(
             }
             Err(d) => diagnostics.push(d),
         }
+        // Review threads are an optional fact. A failed read stays unknown
+        // (`None`) and adds no diagnostic, so it cannot mask a confirmed check
+        // result; only cancellation is surfaced.
+        match forge::review_threads(&w.reader, repo, &observed).await {
+            Ok(review) => evidence.review = Some(review),
+            Err(d) if d.code == Code::Cancelled => diagnostics.push(d),
+            Err(_) => {}
+        }
     }
     // `describe` can discard invalid facts. Keep the original readback inputs so
     // one-shot callers still verify every collected resource before describing it.
     let checks = evidence.checks.clone();
+    let review = evidence.review;
     let mut result = describe(evidence);
     result.diagnostics.extend(diagnostics);
     Ok(Collected {
@@ -356,6 +383,7 @@ async fn collect_in_scope(
         native,
         single_reads,
         checks,
+        review,
         assessment: result,
     })
 }
