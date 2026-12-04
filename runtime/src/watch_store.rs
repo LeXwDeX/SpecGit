@@ -224,10 +224,9 @@ fn validate(state: &State, identity: &Identity) -> Result<(), Diagnostic> {
             .acknowledged_feedback
             .as_ref()
             .is_some_and(|fingerprint| fingerprint.len() != 64)
-        || state
-            .known_review
-            .as_ref()
-            .is_some_and(|known| known.head.len() > 128)
+        || state.known_review.as_ref().is_some_and(|known| {
+            known.head.len() > 128 || known.review.unresolved > known.review.total
+        })
         || state.events.iter().any(|e| {
             e.id.len() != 64
                 || e.fingerprint.len() != 64
@@ -477,6 +476,11 @@ impl Store {
             // it is acknowledged, a later event compacts it away.
             let received = state == EventState::ReviewFeedback
                 && s.acknowledged_feedback.as_deref() == Some(fingerprint.as_str());
+            // A closed request ends this lifecycle: a reopened request with the
+            // same threads is new feedback, not the state the Agent acknowledged.
+            if state == EventState::ClosedUnmerged {
+                s.acknowledged_feedback = None;
+            }
             s.sequence = s.sequence.checked_add(1).ok_or_else(invalid)?;
             let id = assets::hash(
                 format!("{}:{}:{fingerprint}", s.identity.key(), s.sequence).as_bytes(),
@@ -503,7 +507,9 @@ impl Store {
                 Diagnostic::input("The event ID is not in this exact subscription.")
             })?;
             event.acknowledged_at.get_or_insert(at);
-            if event.state == EventState::ReviewFeedback {
+            // Only the current notice describes the state a later watch compares
+            // against; a late receipt for a superseded notice must not replace it.
+            if event.state == EventState::ReviewFeedback && !event.superseded {
                 s.acknowledged_feedback = Some(event.fingerprint.clone());
             }
             Ok(())

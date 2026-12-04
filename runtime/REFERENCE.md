@@ -725,9 +725,12 @@ is an `attention` notice, until the Agent acknowledges it: after `inbox --ack
 not return for it and keeps polling until the counts, head or checks change,
 another state is reached or the deadline expires. A changed count, head or
 checks result is a new, unacknowledged event and returns once more. The memory
-of the acknowledged state is kept in the subscription until the next
-acknowledgement and survives a `timed_out` event, so the next bounded `watch`
-does not return at once for threads that still nobody resolved. The receipt
+of the acknowledged state is kept in the subscription until the current
+`review_feedback` event is acknowledged again (a receipt for a superseded one
+does not replace it) or the request is observed closed, and it survives a
+`timed_out` event, so the next bounded `watch` does not return at once for
+threads that still nobody resolved; a reopened request reports its threads
+again. The receipt
 remains a transport receipt: it does not prove that a person read the threads or
 that they were addressed, and `watch --once` and `inbox` still report the
 `review_feedback` status with no pending event. The checks goal never reports it: it waits for CI

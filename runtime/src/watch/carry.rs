@@ -28,7 +28,10 @@ pub(super) fn carry_review(
         // compare, so keep what is remembered for the next poll.
         return;
     };
-    if assessment.status != Status::Open || known.as_ref().is_some_and(|k| k.head != request.head) {
+    // Only a settled request or a new head forgets the value. A transitional
+    // status of the same open request (such as a locked merge request) keeps it.
+    let settled = matches!(request.state.as_str(), "merged" | "closed");
+    if settled || known.as_ref().is_some_and(|k| k.head != request.head) {
         *known = None;
     }
     if assessment.status != Status::Open {
@@ -44,7 +47,9 @@ pub(super) fn carry_review(
         }
         None => {
             if let Some(remembered) = known {
-                if now.saturating_sub(remembered.read_at) <= CARRY_SECONDS {
+                // A read time in the future (a clock set back) has no known age,
+                // so it is not reused rather than reused without bound.
+                if remembered.read_at <= now && now - remembered.read_at <= CARRY_SECONDS {
                     assessment.evidence.review = Some(remembered.review);
                 } else {
                     *known = None;
@@ -161,8 +166,48 @@ mod tests {
         let mut known = remembered();
         let mut merged = open("a", None);
         merged.status = Status::Merged;
+        if let Some(request) = merged.evidence.request.as_mut() {
+            request.state = "merged".into();
+        }
         carry_review(&mut merged, &mut known, 101);
         assert_eq!(merged.evidence.review, None);
+        assert!(known.is_none());
+    }
+
+    #[test]
+    fn a_transitional_status_of_the_same_request_keeps_the_value() {
+        let mut known = Some(KnownReview {
+            head: "a".into(),
+            review: TWO_OF_THREE,
+            read_at: 100,
+        });
+        let mut locked = open("a", None);
+        locked.status = Status::Unknown;
+        if let Some(request) = locked.evidence.request.as_mut() {
+            request.state = "locked".into();
+        }
+        carry_review(&mut locked, &mut known, 101);
+        assert_eq!(locked.evidence.review, None, "only an open request reuses");
+        assert_eq!(known.as_ref().map(|k| k.read_at), Some(100));
+
+        let mut failed = open("a", None);
+        carry_review(&mut failed, &mut known, 102);
+        assert_eq!(failed.evidence.review, Some(TWO_OF_THREE));
+    }
+
+    #[test]
+    fn a_read_time_in_the_future_is_not_reused() {
+        let mut known = Some(KnownReview {
+            head: "a".into(),
+            review: TWO_OF_THREE,
+            read_at: 1_000,
+        });
+        let mut failed = open("a", None);
+        carry_review(&mut failed, &mut known, 100);
+        assert_eq!(
+            failed.evidence.review, None,
+            "unknown, never an ageless value"
+        );
         assert!(known.is_none());
     }
 
