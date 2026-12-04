@@ -115,57 +115,91 @@ fn event(result: &Value) -> &Value {
 }
 
 #[test]
-fn unresolved_threads_report_review_feedback_for_both_goals() {
+fn unresolved_threads_report_review_feedback_for_the_lifecycle_goal() {
     for provider in ["github", "gitlab"] {
         let f = fixture(provider);
         set_threads(&f, provider, &MIXED);
         let writes = f.writes();
-        for goal in ["checks", "lifecycle"] {
-            let result = f.run(&watch(goal));
-            assert_eq!(result["exit"], 0, "{provider} {goal}: {result}");
-            assert_eq!(
-                result["status"], "review_feedback",
-                "{provider} {goal}: {result}"
-            );
-            let state: EventState =
-                serde_json::from_value(event(&result)["state"].clone()).unwrap();
-            assert_eq!(state, EventState::ReviewFeedback);
-            let reason = event(&result)["reason"].as_str().unwrap();
-            assert!(
-                reason.contains("native_review_threads_unresolved: 2 of 3"),
-                "{provider} {goal}: {reason}"
-            );
-            let step = &event(&result)["next_step"];
-            let kind: ActionKind = serde_json::from_value(step["kind"].clone()).unwrap();
-            assert_eq!(kind, ActionKind::AddressReview);
-            assert_eq!(result["next_actions"][0], *step);
-            assert_eq!(step["requires_user_authorization"], false);
-            let message = step["message"].as_str().unwrap();
-            assert!(
-                message.contains("2 unresolved review threads out of 3"),
-                "{message}"
-            );
-            assert!(
-                message.contains(
-                    "neither that a problem is resolved nor that the request is approved"
-                )
-            );
-            assert!(message.contains("do not authorize merging"));
-            assert!(!message.contains("ready for platform review"));
-            assert!(message.len() <= 1024, "{}", message.len());
-        }
+        let result = f.run(&watch("lifecycle"));
+        assert_eq!(result["exit"], 0, "{provider}: {result}");
+        assert_eq!(result["status"], "review_feedback", "{provider}: {result}");
+        let state: EventState = serde_json::from_value(event(&result)["state"].clone()).unwrap();
+        assert_eq!(state, EventState::ReviewFeedback);
+        let reason = event(&result)["reason"].as_str().unwrap();
+        assert!(
+            reason.contains("native_review_threads_unresolved: 2 of 3"),
+            "{provider}: {reason}"
+        );
+        let step = &event(&result)["next_step"];
+        let kind: ActionKind = serde_json::from_value(step["kind"].clone()).unwrap();
+        assert_eq!(kind, ActionKind::AddressReview);
+        assert_eq!(result["next_actions"][0], *step);
+        assert_eq!(step["requires_user_authorization"], false);
+        let message = step["message"].as_str().unwrap();
+        assert!(
+            message.contains("2 unresolved review threads out of 3"),
+            "{message}"
+        );
+        assert!(
+            message.contains("neither that a problem is resolved nor that the request is approved")
+        );
+        assert!(message.contains("do not authorize merging"));
+        assert!(!message.contains("ready for platform review"));
+        assert!(message.len() <= 1024, "{}", message.len());
         assert_eq!(f.writes(), writes, "observation never writes");
     }
 }
 
 #[test]
-fn review_feedback_returns_a_running_watch_even_while_checks_are_pending() {
+fn checks_goal_keeps_waiting_for_checks_beside_unresolved_threads() {
+    for provider in ["github", "gitlab"] {
+        let f = fixture(provider);
+        set_threads(&f, provider, &MIXED);
+        // Passing checks satisfy the checks goal; threads nobody resolved do not
+        // turn it into review_feedback, but the fact stays in evidence and reason.
+        let result = f.run(&watch("checks"));
+        assert_eq!(result["status"], "checks_passed", "{provider}: {result}");
+        // The structured counts are `pr --status` evidence; the event carries them
+        // in its reason.
+        let observed = f.run(&status());
+        assert_eq!(
+            observed["evidence"]["review"],
+            json!({"unresolved": 2, "total": 3}),
+            "{provider}: {observed}"
+        );
+        let reason = event(&result)["reason"].as_str().unwrap();
+        assert!(
+            reason.contains("native_review_threads_unresolved: 2 of 3"),
+            "{provider}: {reason}"
+        );
+        let step = &event(&result)["next_step"];
+        assert_eq!(step["kind"], "review_or_merge_on_platform", "{result}");
+        assert!(
+            step["message"]
+                .as_str()
+                .unwrap()
+                .contains("Unresolved review threads remain"),
+            "{result}"
+        );
+    }
+}
+
+#[test]
+fn checks_goal_does_not_return_early_while_checks_are_pending_with_open_threads() {
     for provider in ["github", "gitlab"] {
         let f = fixture(provider);
         set_check_state(&f, "pending");
         set_threads(&f, provider, &MIXED);
-        let started = std::time::Instant::now();
-        let result = f.run(&[
+        let once = f.run(&watch("checks"));
+        assert_eq!(once["status"], "pending", "{provider}: {once}");
+        // The same request under the lifecycle goal does stop on the threads.
+        let lifecycle = f.run(&watch("lifecycle"));
+        assert_eq!(
+            lifecycle["status"], "review_feedback",
+            "{provider}: {lifecycle}"
+        );
+        // A bounded checks watch keeps waiting until its deadline.
+        let bounded = f.run(&[
             "watch",
             "--request",
             "41",
@@ -174,12 +208,11 @@ fn review_feedback_returns_a_running_watch_even_while_checks_are_pending() {
             "--goal",
             "checks",
             "--timeout-seconds",
-            "60",
+            "1",
             "--poll-seconds",
             "1",
         ]);
-        assert_eq!(result["status"], "review_feedback", "{provider}: {result}");
-        assert!(started.elapsed() < std::time::Duration::from_secs(45));
+        assert_eq!(bounded["status"], "timed_out", "{provider}: {bounded}");
     }
 }
 

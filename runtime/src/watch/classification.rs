@@ -40,11 +40,16 @@ pub(super) fn classify(
         // A confirmed failing check stays actionable even when another optional
         // observation in the same read produced a diagnostic.
         EventState::Failed
-    } else if assessment.status == Status::Open
+    } else if goal == Goal::Lifecycle
+        && assessment.status == Status::Open
         && evidence.review.is_some_and(|review| review.unresolved > 0)
     {
         // Open review threads need the Agent whatever the checks say. Like a
         // failing check, they stay actionable beside an optional diagnostic.
+        // Only the lifecycle goal reports them: the checks goal waits for CI,
+        // and review bots often leave threads nobody resolves, so letting them
+        // preempt it would return at once on every poll and never reach
+        // checks_passed or failed. The counts stay in evidence and the reason.
         EventState::ReviewFeedback
     } else if !codes.is_empty()
         || matches!(

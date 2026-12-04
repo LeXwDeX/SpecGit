@@ -355,13 +355,22 @@ fn assert_observe_request_next_action(report: &Value) {
         .find(|a| a["kind"] == "observe_request_lifecycle")
         .unwrap_or_else(|| panic!("missing observe_request_lifecycle: {report}"));
     assert_eq!(action["request"], id, "{report}");
-    let command = action["command"].as_str().unwrap();
-    assert!(
-        command.contains(&format!("watch --request {id} ")) && command.contains("--goal lifecycle"),
-        "{command}"
-    );
-    assert!(action["remedy"].as_str().unwrap().contains("review"));
+    let watch = format!("specgit watch --request {id} --session task-{id} --goal lifecycle --json");
+    let remedy = action["remedy"].as_str().unwrap();
+    assert!(remedy.contains("review"), "{remedy}");
+    if report["evidence"]["request"]["draft"] == true {
+        // A bounded watch on a draft only waits, so the draft form must not offer
+        // an executable command; the remedy still spells out the later command.
+        assert!(action["command"].is_null(), "{report}");
+        assert!(
+            remedy.contains("pr --ready") && remedy.contains(&watch),
+            "{remedy}"
+        );
+    } else {
+        assert_eq!(action["command"], watch, "{report}");
+    }
 }
+
 #[test]
 fn both_forges_create_draft_with_all_references_then_ready_without_push_or_dummy_commit() {
     for provider in ["github", "gitlab"] {

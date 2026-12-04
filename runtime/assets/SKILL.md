@@ -86,7 +86,7 @@ GitLab：区分 GitLab.com、Self-Managed、Dedicated，以及服务器版本、
 ## 处理 CI 和评审反馈
 
 配置了 CI 时，强烈建议 PR 后跟进当前 head 的 CI。缺少可选 Actions/CI 本身不禁止交付。项目、约定验收或平台明确要求的检查仍然适用。
-在平台允许时，ready、评审和 CI 可以并行。缺失、过期、未知或不完整的读取仍属未确认。仅 CI 通过既不证明验收也不证明交付。新提交不会抹掉未解决的评审项。`watch`/`inbox` 返回 `review_feedback` 时，读取平台上未解决的评审线程，逐条自行判断后修复或回复，不论评审者是人还是机器人。`pr`/`pr --ready` 成功后，按输出里的 `observe_request_lifecycle` 运行 `watch`。
+在平台允许时，ready、评审和 CI 可以并行。缺失、过期、未知或不完整的读取仍属未确认。仅 CI 通过既不证明验收也不证明交付。新提交不会抹掉未解决的评审项。等待 CI 用 `--goal checks`；`review_feedback` 只来自 `--goal lifecycle`，返回时读取平台上未解决的评审线程，逐条自行判断后修复或回复，不论评审者是人还是机器人。`pr --ready` 成功后，按输出里的 `observe_request_lifecycle` 运行 `watch`；草稿阶段它的 `command` 为 null，先 `pr --ready`。
 在范围内修复根因，说明测试修正并验证行为；不得悄悄弱化测试、验收或平台保护。使用项目的回复模板。评论、通知和收据不证明问题已解决或已批准。
 
 ## 持续授权与执行审批

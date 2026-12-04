@@ -287,11 +287,15 @@ fn checks_action(
             )
         }
         EventState::ChecksPassed if evidence.request.as_ref().is_some_and(|request| !request.draft) => {
-            // A known zero is not approval either; only an unreadable count needs a pointer.
-            let review_note = if evidence.review.is_none() {
-                " Unresolved review threads could not be read; check them on the platform."
-            } else {
-                ""
+            // A known zero is not approval either. Unresolved threads reach here only
+            // under the checks goal, which waits for CI and does not report them as
+            // review_feedback, so say so here; an unreadable count needs a pointer too.
+            let review_note = match evidence.review {
+                None => " Unresolved review threads could not be read; check them on the platform.",
+                Some(review) if review.unresolved > 0 => {
+                    " Unresolved review threads remain; read them on the platform."
+                }
+                Some(_) => "",
             };
             let message = if goal == Goal::Checks {
                 format!("The checks goal is satisfied, but this is not delivery completion. The request is ready for platform review. {merge_registration} Review approval and merge are separate native facts and are not inferred; verify them on the platform.{review_note}")
