@@ -97,7 +97,7 @@ jobs:
         env:
           RELEASE_VERSION: ${{ inputs.release_version }}
         run: node runtime/distribution/native-release.mjs --assemble --input "$RUNNER_TEMP/specgit-release-input-${{ github.run_id }}-${{ github.run_attempt }}" --output "$RUNNER_TEMP/specgit-release-bundle-${{ github.run_id }}-${{ github.run_attempt }}" --version "$RELEASE_VERSION" --source "$GITHUB_SHA"
-      - uses: sigstore/cosign-installer@5f3ce9ff1d69aa1c61007ef696502bda98ddd677
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
         with:
           cosign-release: v3.1.3
       - name: Verify required checks on the exact main source
