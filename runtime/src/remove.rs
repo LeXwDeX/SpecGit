@@ -206,6 +206,7 @@ fn permission(snapshot: &Snapshot) -> Value {
 }
 
 async fn plan(layout: &Layout, process: &Process) -> Result<Plan, Diagnostic> {
+    local_exclude::record_tracked(process, &layout.root).await;
     let mut plan = Plan {
         git_state_sha256: assets::hash(
             &project::git(

@@ -203,7 +203,7 @@ fn change_inner(
         _ => return Err(conflict()),
     };
     c.after = Some(after.into_bytes());
-    Ok(c)
+    Ok(c.shared())
 }
 
 pub fn has_block(path: &Path) -> Result<bool, Diagnostic> {

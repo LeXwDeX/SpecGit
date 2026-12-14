@@ -37,6 +37,7 @@ pub(super) async fn prepare_and_run(
             .map(|report| (report, None));
     }
     let root = paths.root.clone();
+    crate::local_exclude::record_tracked(&process, &root).await;
     let declaration::Prepared {
         previous,
         declaration_change,

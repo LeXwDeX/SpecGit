@@ -336,7 +336,7 @@ fn instruction_change_after(
         block,
         created_instructions,
     });
-    Ok((guidance, registration))
+    Ok((guidance.shared(), registration))
 }
 
 fn skill_bytes() -> Vec<u8> {
@@ -899,7 +899,8 @@ fn host_settings_change(
             permissions: before.permissions.clone(),
             before,
             after: Some(after),
-        },
+        }
+        .shared(),
         hooks: hooks_registration,
         permissions: permissions_registration,
         preexisting: observed_preexisting,

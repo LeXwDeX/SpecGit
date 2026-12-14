@@ -340,12 +340,15 @@ async fn execute(options: Options, process: Process, cwd: &Path) -> Result<Repor
             &changes,
         )?);
         // Configuration is last: local writers are retired and their preimages are durable first.
-        changes.push(Change {
-            path: root.join(".specgit.yaml"),
-            permissions: legacy.permissions.clone(),
-            before: legacy,
-            after: Some(declaration.bytes()?),
-        });
+        changes.push(
+            Change {
+                path: root.join(".specgit.yaml"),
+                permissions: legacy.permissions.clone(),
+                before: legacy,
+                after: Some(declaration.bytes()?),
+            }
+            .shared(),
+        );
     }
     let local_exclusion = if options.retire_only {
         serde_json::Value::Null

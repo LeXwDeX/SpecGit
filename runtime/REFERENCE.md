@@ -861,10 +861,18 @@ Setup uses exact asset hashes and recorded host groups. Before refresh (includin
 a no-op) or uninstall, it proves transaction ownership and recorded permissions
 for every managed Skill, guidance file and hook settings file. A permission
 mismatch is an ownership conflict; the operation leaves the asset and receipt
-unchanged and does not restore permissions or adopt the current state. This
-tightens behavior for existing integrations whose recorded and current
-permissions differ; resolve that state through a separate explicit maintenance
-decision before retrying setup. Foreign content and hook ordering survive
+unchanged and does not restore permissions or adopt the current state. Resolve
+that state through a separate explicit maintenance decision before retrying
+setup. The one exception is a file Git tracks: Git records only the executable
+bit, so a checkout may rewrite the other mode bits of an unchanged file. For a
+tracked asset, a difference limited to those bits is not a conflict; the
+executable bit, the read-only state and the content still must match. A file
+Git does not track, a failed tracking lookup and private state (receipts,
+journals, locks, selection) are always compared exactly. New guidance, Skill,
+declaration and host settings files are created with the mode an ordinary new
+file gets under the process umask, and the journal records the mode actually
+observed; private state stays owner-only. Existing files keep their permissions.
+Foreign content and hook ordering survive
 refresh/uninstall. Dry-run performs no mkdir, asset lock or write. Real apply
 rechecks content/permissions after locking, uses atomic replacement and saves
 restorable private preimages. Edited ownership or interrupted transactions

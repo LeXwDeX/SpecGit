@@ -298,6 +298,20 @@ fn default_preview_is_read_only_and_removal_rollback_preserve_mixed_owned_assets
     }
 }
 
+/// The mode an ordinary new file gets under this process's umask.
+#[cfg(unix)]
+fn umask_file_mode() -> u32 {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let directory = tempfile::tempdir().unwrap();
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o666)
+        .open(directory.path().join("probe"))
+        .unwrap();
+    file.metadata().unwrap().permissions().mode() & 0o666
+}
+
 #[cfg(unix)]
 #[test]
 fn whole_project_removal_rejects_permission_drift_before_any_write() {
@@ -314,11 +328,21 @@ fn whole_project_removal_rejects_permission_drift_before_any_write() {
         f.agents();
         assert_eq!(f.run(&["remove"])["status"], "prepared");
         let path = f.root.join(relative);
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        // Committable assets follow the umask; private state stays owner-only.
+        let created = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let expected_mode = if relative.contains("specgit-v2") {
             0o600
+        } else {
+            umask_file_mode()
+        };
+        assert_eq!(created, expected_mode, "{relative}");
+        // These files are untracked, so any mode change is drift.
+        let drifted = created ^ 0o040;
+        let (recorded_text, observed_text) = (
+            format!("recorded unix_mode={created:04o}"),
+            format!("observed unix_mode={drifted:04o}"),
         );
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(drifted)).unwrap();
         let before = inventory(&f.base);
         for args in [vec!["remove"], vec!["remove", "--dry-run"]] {
             let preview = f.run(&args);
@@ -326,8 +350,8 @@ fn whole_project_removal_rejects_permission_drift_before_any_write() {
             let diagnostics = preview["diagnostics"].to_string();
             for expected in [
                 "ownership_conflict",
-                "recorded unix_mode=0600",
-                "observed unix_mode=0644",
+                recorded_text.as_str(),
+                observed_text.as_str(),
             ] {
                 assert!(diagnostics.contains(expected), "{relative}: {preview}");
             }

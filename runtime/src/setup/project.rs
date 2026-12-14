@@ -522,6 +522,7 @@ pub async fn install_with_context(
             "Typed setup installation does not dispatch rollback; use the setup CLI --rollback with discovered Git context.",
         ));
     }
+    crate::local_exclude::record_tracked(process, root).await;
     let mut prepared = None;
     let mut evidence = install_plan(
         options,
@@ -994,7 +995,8 @@ fn install_plan_with_removals(
         }
     }
     for relative in skills {
-        let change = Change::new(root.join(&relative), (!options.uninstall).then(skill_bytes))?;
+        let change =
+            Change::new(root.join(&relative), (!options.uninstall).then(skill_bytes))?.shared();
         if let Some(hash) = previous.skills.get(&relative) {
             if change.before.digest().as_ref() != Some(hash) && options.uninstall {
                 return Err(conflict_at(
@@ -1627,7 +1629,7 @@ fn health_plan_inner(
             relative.clone(),
             assets::hash(change.after.as_deref().expect("skill bytes")),
         );
-        changes.push(change);
+        changes.push(change.shared());
     }
     let mut released_claude_guidance = false;
     for (host, old) in &previous.instructions {
@@ -1955,6 +1957,7 @@ pub async fn health_plan_with_context(
     private: &Path,
     source: &Path,
 ) -> Result<Option<assets::MaintenancePlan>, Diagnostic> {
+    crate::local_exclude::record_tracked(process, root).await;
     let (_, previous) = read(root, private)?;
     let Some(mut plan) = health_plan_inner(root, private, source)? else {
         return Ok(None);
@@ -2034,6 +2037,7 @@ pub async fn run_with_hook_removals(
             let (rolled_back, retained) = crate::config::worktree::rollback_with_lock(&serialization, &store, &process, &root, &exclude, id).await?;
             return Ok(json!({"scope":"project","root":root,"private":private,"rolled_back":rolled_back,"retained":retained}));
         }
+        crate::local_exclude::record_tracked(&process, &root).await;
         let mut prepared = None;
         let mut evidence = install_plan_with_removals(
             &options,

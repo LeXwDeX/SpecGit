@@ -8,6 +8,7 @@ use std::{
     fs::{self, File, OpenOptions, Permissions, TryLockError},
     io::{Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -277,10 +278,86 @@ impl Change {
         })
     }
     pub fn unchanged(&self) -> bool {
+        // An absent file that stays absent has no permissions to compare.
+        if self.before.bytes.is_none() && self.after.is_none() {
+            return true;
+        }
         self.before.bytes == self.after
             && PermissionRecord::capture(self.before.permissions.as_ref())
                 == PermissionRecord::capture(self.permissions.as_ref())
     }
+    /// Mark a file the project is expected to commit. A file this change creates
+    /// then gets the mode an ordinary new file would get under the current umask
+    /// instead of the private default. Existing files keep their permissions, and
+    /// private state must not call this. Call it once `after` is final.
+    #[must_use]
+    pub fn shared(mut self) -> Self {
+        if self.before.bytes.is_none()
+            && self.after.is_some()
+            && self.permissions.is_none()
+            && let Some(mode) = shared_mode()
+        {
+            self.permissions = Some(mode);
+        }
+        self
+    }
+}
+
+/// The permissions a new ordinary file gets under the current umask, observed
+/// from a probe file outside the project. Without proof, files stay private.
+#[cfg(unix)]
+fn shared_mode() -> Option<Permissions> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    static MODE: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    let mode = *MODE.get_or_init(|| {
+        let directory = tempfile::tempdir().ok()?;
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o666)
+            .open(directory.path().join("probe"))
+            .ok()?;
+        // A shared file is never executable, and the owner must keep read-write.
+        let observed = file.metadata().ok()?.permissions().mode() & 0o666;
+        (observed & 0o600 == 0o600).then_some(observed)
+    });
+    mode.map(Permissions::from_mode)
+}
+#[cfg(not(unix))]
+fn shared_mode() -> Option<Permissions> {
+    None
+}
+
+/// Paths Git tracks, by canonical project root, supplied by the layer that may
+/// ask Git. A project asset recorded under an earlier mode is compared only by
+/// what Git can express while it is tracked: the executable bit and read-only.
+/// Anything not recorded here, including every private state file, stays exact.
+static TRACKED: Mutex<BTreeMap<PathBuf, BTreeSet<PathBuf>>> = Mutex::new(BTreeMap::new());
+
+/// Replace what is known as tracked under `root`. An empty set (also the
+/// answer to a failed probe) restores exact comparison.
+pub fn record_tracked(root: &Path, relative: impl IntoIterator<Item = PathBuf>) {
+    let Ok(root) = root.canonicalize() else {
+        return;
+    };
+    let set: BTreeSet<PathBuf> = relative.into_iter().collect();
+    if let Ok(mut tracked) = TRACKED.lock() {
+        if set.is_empty() {
+            tracked.remove(&root);
+        } else {
+            tracked.insert(root, set);
+        }
+    }
+}
+
+fn tracked_by_git(canonical: &Path) -> bool {
+    TRACKED.lock().is_ok_and(|tracked| {
+        tracked.iter().any(|(root, set)| {
+            canonical
+                .strip_prefix(root)
+                .is_ok_and(|relative| set.contains(relative))
+        })
+    })
 }
 #[derive(Debug, Serialize)]
 pub struct Applied {
@@ -971,12 +1048,21 @@ impl AssetStore {
                     } else {
                         PermissionRecord::capture(asset.permissions.as_ref())
                     };
+                    let tracked = asset.bytes.is_some() && tracked_by_git(&expected_asset);
                     if (missing_diagnosis
                         && entry.after_permissions.as_ref().is_some_and(|permissions| {
                             permissions.readonly.is_some()
                                 && (!cfg!(unix) || permissions.unix_mode.is_some())
                         }))
-                        || entry.after_permissions.as_ref() == Some(&observed)
+                        || entry.after_permissions.as_ref().is_some_and(|recorded| {
+                            recorded.agrees(&observed, tracked)
+                                    // A missing file is recreated either private or with the
+                                    // shared mode; the record must match one of the two.
+                                    || (asset.bytes.is_none()
+                                        && shared_mode().is_some_and(|mode| {
+                                            *recorded == PermissionRecord::after(true, Some(&mode))
+                                        }))
+                        })
                     {
                         matched = true;
                     } else {
@@ -1037,6 +1123,7 @@ impl AssetStore {
         }
         paths.sort();
         let expected_path = path.canonicalize().map_err(|_| io_error())?;
+        let tracked = snapshot.bytes.is_some() && tracked_by_git(&expected_path);
         for entry in paths {
             if !entry
                 .file_name()
@@ -1070,12 +1157,16 @@ impl AssetStore {
                         && match recorded_digest {
                             Some(digest) => {
                                 entry.after.as_deref() == Some(digest)
-                                    && entry.after_permissions.as_ref()
-                                        == Some(&PermissionRecord::capture(
-                                            snapshot.permissions.as_ref(),
-                                        ))
+                                    && entry.after_permissions.as_ref().is_some_and(|recorded| {
+                                        recorded.agrees(
+                                            &PermissionRecord::capture(
+                                                snapshot.permissions.as_ref(),
+                                            ),
+                                            tracked,
+                                        )
+                                    })
                             }
-                            None => entry.matches(snapshot, true),
+                            None => entry.matches_with(snapshot, true, tracked),
                         }
                 })
             {
@@ -1862,13 +1953,21 @@ struct Entry {
 }
 impl Entry {
     fn matches(&self, snapshot: &Snapshot, after: bool) -> bool {
+        self.matches_with(snapshot, after, false)
+    }
+    fn matches_with(&self, snapshot: &Snapshot, after: bool, tracked: bool) -> bool {
         let (digest, permissions) = if after {
             (&self.after, self.after_permissions.as_ref())
         } else {
             (&self.before, Some(&self.permissions))
         };
         snapshot.digest() == *digest
-            && permissions == Some(&PermissionRecord::capture(snapshot.permissions.as_ref()))
+            && permissions.is_some_and(|recorded| {
+                recorded.agrees(
+                    &PermissionRecord::capture(snapshot.permissions.as_ref()),
+                    tracked,
+                )
+            })
     }
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -1877,6 +1976,21 @@ struct PermissionRecord {
     unix_mode: Option<u32>,
 }
 impl PermissionRecord {
+    /// Exact equality, except that a Git-tracked file only has to agree on what
+    /// Git can represent: any executable bit and the read-only state. Checkout
+    /// rewrites the other mode bits, which says nothing about the content.
+    fn agrees(&self, observed: &Self, tracked: bool) -> bool {
+        if self == observed {
+            return true;
+        }
+        tracked
+            && cfg!(unix)
+            && self.readonly == observed.readonly
+            && matches!(
+                (self.unix_mode, observed.unix_mode),
+                (Some(recorded), Some(current)) if (recorded & 0o111 != 0) == (current & 0o111 != 0)
+            )
+    }
     fn description(&self) -> String {
         let readonly = self
             .readonly
