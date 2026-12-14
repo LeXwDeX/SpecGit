@@ -870,8 +870,8 @@ executable bit, the read-only state and the content still must match. A file
 Git does not track, a failed tracking lookup and private state (receipts,
 journals, locks, selection) are always compared exactly. New guidance, Skill,
 declaration and host settings files are created with the mode an ordinary new
-file gets under the process umask, and the journal records the mode actually
-observed; private state stays owner-only. Existing files keep their permissions.
+file gets under the process umask, and the journal records that mode; private
+state stays owner-only. Existing files keep their permissions.
 Foreign content and hook ordering survive
 refresh/uninstall. Dry-run performs no mkdir, asset lock or write. Real apply
 rechecks content/permissions after locking, uses atomic replacement and saves

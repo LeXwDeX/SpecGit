@@ -1334,3 +1334,39 @@ fn gitlab_business_document_mentioning_specgit_does_not_block_the_migration() {
         business
     );
 }
+
+/// Migration that creates project guidance gives it the ordinary umask mode,
+/// like init and setup, instead of the private owner-only default.
+#[cfg(unix)]
+#[test]
+fn migration_creates_missing_guidance_with_the_umask_mode() {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let probe = tempfile::tempdir().unwrap();
+    let expected = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o666)
+        .open(probe.path().join("probe"))
+        .unwrap()
+        .metadata()
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o666;
+    let (f, path) = fixture("github");
+    fs::remove_file(f.root.join("AGENTS.md")).unwrap();
+    let p = preview(&f, &path, &[]);
+    assert_eq!(p["exit"], 0, "{p}");
+    let a = apply(&f, &path, &p, &[]);
+    assert_eq!(a["exit"], 0, "{a}");
+    let agents = f.root.join("AGENTS.md");
+    assert!(
+        fs::read_to_string(&agents)
+            .unwrap()
+            .contains("<!-- specgit:v2:start -->")
+    );
+    assert_eq!(
+        fs::metadata(&agents).unwrap().permissions().mode() & 0o777,
+        expected
+    );
+}

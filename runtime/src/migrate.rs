@@ -320,7 +320,7 @@ async fn execute(options: Options, process: Process, cwd: &Path) -> Result<Repor
             }
             after.extend_from_slice(format!("\n{}\n", guidance::render(&declaration)).as_bytes());
             change.after = Some(after);
-            changes.push(change);
+            changes.push(change.shared());
         }
         if let Some(host) = &options.api_host {
             let base = project::resolve(
