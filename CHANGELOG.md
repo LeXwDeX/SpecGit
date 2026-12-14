@@ -8,7 +8,7 @@ and [release procedure](runtime/distribution/README.md).
 
 # 2.24.1
 
-- Update locked dependencies to clear the failing native dependency audit. `serde_json` moves from 1.0.154 to 1.0.157, which fixes RUSTSEC-2026-0650 (stack overflow when parsing untrusted input), RUSTSEC-2026-0649 (`RawValue` deserialized from a map skipped JSON validation) and RUSTSEC-2026-0659 (non-UTF-8 error message for a `bool` map key). `serde`, `serde_core` and `serde_derive` move to 1.0.230, `pin-project-lite` to 0.2.19 and `rustix` to 1.1.6, replacing yanked or unsound versions. Only `runtime/Cargo.lock` changes; no command, input, output or behavior changes. `unsafe-libyaml` (RUSTSEC-2024-0449, unmaintained, reached through `serde_yaml_ng`) remains as a reported warning, not a vulnerability.
+- Update locked dependencies to clear the failing native dependency audit. `serde_json` moves from 1.0.154 to 1.0.157, which fixes RUSTSEC-2026-0650 (stack overflow when parsing untrusted input), RUSTSEC-2026-0649 (`RawValue` deserialized from a map skipped JSON validation) and RUSTSEC-2026-0659 (non-UTF-8 error message for a `bool` map key). `serde`, `serde_core` and `serde_derive` move to 1.0.230, `pin-project-lite` to 0.2.19 and `rustix` to 1.1.6, replacing yanked or unsound versions. Windows-only consumers of `windows-sys` (`anstyle-query`, `anstyle-wincon`, `errno`, `rustix`, `tempfile`, `zip`) now resolve to 0.60.2 within their declared ranges. Apart from the version bump, only `runtime/Cargo.lock` changes; no command, input, output or behavior changes. `unsafe-libyaml` (RUSTSEC-2024-0449, unmaintained, reached through `serde_yaml_ng`) remains as a reported warning, not a vulnerability.
 
 # 2.24.0
 
