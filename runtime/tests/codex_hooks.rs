@@ -100,7 +100,9 @@ fn run_command(mut command: Command, name: &str, bytes: &[u8]) -> Output {
 fn payload(f: &delivery::Fixture, name: &str) -> Value {
     json!({"session_id":"codex-lifecycle", "hook_event_name":name,"cwd":f.root})
 }
-fn value(out: &Output) -> Value {
+// The generated command ran (a missing executable would exit non-zero) and, with
+// nothing to recover, SessionStart stays silent: no rules and no Skill pointer.
+fn assert_silent_success(out: &Output) {
     assert!(
         out.status.success(),
         "status={} stdout={} stderr={}",
@@ -108,10 +110,15 @@ fn value(out: &Output) -> Value {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    serde_json::from_slice(&out.stdout).unwrap()
+    assert!(
+        out.stdout.is_empty(),
+        "unexpected context: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(out.stderr.is_empty());
 }
 #[test]
-fn codex_generated_command_delivers_session_context() {
+fn codex_generated_command_runs_and_session_start_injects_no_rules() {
     let f = delivery::Fixture::new("github");
     let settings = setup(&f);
     let out = event(
@@ -121,13 +128,7 @@ fn codex_generated_command_delivers_session_context() {
         false,
         payload(&f, "SessionStart"),
     );
-    let result = value(&out);
-    assert!(
-        result["hookSpecificOutput"]["additionalContext"]
-            .as_str()
-            .is_some(),
-        "{result}"
-    );
+    assert_silent_success(&out);
 }
 
 #[test]
@@ -306,7 +307,7 @@ fn codex_setup_preview_refresh_uninstall_and_rollback_preserve_foreign_assets() 
             owned,
             &serde_json::to_vec(&payload(&f, "SessionStart")).unwrap(),
         );
-        assert!(value(&out)["hookSpecificOutput"]["additionalContext"].is_string());
+        assert_silent_success(&out);
         let noop = f.run(&["setup", "--agent", "codex", "--hook-purpose", "context"]);
         assert_eq!(noop["exit"], 0, "{noop}");
         assert_eq!(noop["evidence"]["transaction"]["changes"], 0, "{noop}");
@@ -372,7 +373,7 @@ fn codex_generated_command_runs_shared_executable_with_shell_metacharacters() {
         false,
         payload(&f, "SessionStart"),
     );
-    assert!(value(&out)["hookSpecificOutput"]["additionalContext"].is_string());
+    assert_silent_success(&out);
     let mut p = payload(&f, "PreToolUse");
     p["tool_name"] = json!("Write");
     p["tool_input"] = json!({"file_path":f.root.join(".specgit.yaml")});

@@ -210,7 +210,7 @@ fn native_hook_is_silent_outside_initialized_projects_and_for_irrelevant_tools()
     }
 }
 #[test]
-fn session_start_is_brief_context_and_pre_tool_use_does_not_gate_edits() {
+fn session_start_injects_nothing_and_pre_tool_use_does_not_gate_edits() {
     let t = fixture();
     fs::write(
         t.path().join(".specgit.yaml"),
@@ -220,25 +220,12 @@ fn session_start_is_brief_context_and_pre_tool_use_does_not_gate_edits() {
     let session = json!({"session_id":"fixture-session","hook_event_name":"SessionStart","cwd":t.path(),"future_field":"retained by host"});
     let out = run("SessionStart", &serde_json::to_vec(&session).unwrap());
     assert!(out.status.success());
-    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let text = value["hookSpecificOutput"]["additionalContext"]
-        .as_str()
-        .unwrap();
     assert!(
-        text.contains(".agents/skills/specgit-native/SKILL.md"),
-        "{text}"
+        out.stdout.is_empty(),
+        "SessionStart injects no rules or Skill pointer: {}",
+        String::from_utf8_lossy(&out.stdout)
     );
-    assert!(text.contains("commit/push"), "{text}");
-    assert!(
-        text.contains("Issue: #N") && text.contains("--no-verify"),
-        "{text}"
-    );
-    assert!(text.contains("TDD") && text.contains("CI"), "{text}");
-    assert!(
-        text.len() < 1200,
-        "SessionStart should stay concise: {text}"
-    );
-    assert!(value.get("decision").is_none());
+    assert!(out.stderr.is_empty());
     for (tool, input) in [
         (
             "Write",

@@ -104,12 +104,12 @@ specgit doctor --offline --json
 ```
 
 For a new project, initialize its required declaration with `init` before setup.
-Init also installs the native Git guard on a new project, so every commit binds a
-selected Issue and pushed commits carry an `Issue: #N` trailer. This default
-requires hooks inside the common Git directory; an external `core.hooksPath` is
-not supported, so init does not select the default guard there. When the default
-guard is selected and an existing hook cannot be safely wrapped, init fails
-closed without writing files.
+Init installs no hooks. The native Git guard is optional: add it with
+`specgit setup --hook-purpose guard` when every commit should bind a selected Issue
+and pushed commits should carry an `Issue: #N` trailer. Guard installation requires
+hooks inside the common Git directory (an external `core.hooksPath` is not
+supported) and fails closed without writing files when an existing hook cannot be
+safely wrapped.
 Setup can write project agent assets without a declaration, but that alone does
 not fully initialize the project. The new-project setup default recommends the
 shared Skill and stable guidance entry point without installing agent hooks.

@@ -2187,7 +2187,7 @@ fn branch_switch_recognizes_pristine_guidance_from_the_checked_out_declaration()
     };
     git(&["config", "core.autocrlf", "true"]);
     git(&["add", "-f", ".specgit.yaml", "AGENTS.md"]);
-    // Fixture commits only; the default Git guard is covered by its own tests.
+    // Fixture commits only; the Git guard is opt-in and covered by its own tests.
     git(&["commit", "--no-verify", "-m", "Chinese branch"]);
     git(&["checkout", "-b", "english"]);
     assert_eq!(f.run(&["init", "--language", "en"])["exit"], 0);
@@ -2929,7 +2929,7 @@ fn rollback_keeps_the_shared_exclusion_block_while_a_sibling_is_initialized() {
         assert!(!main.join(".specgit.yaml").exists());
         let retained = rollback["evidence"]["retained"].as_array().unwrap();
         if sibling_initialized {
-            // The exclusion block and the default Git guard are both shared.
+            // Init writes no hooks, so only the exclusion block is shared.
             let mut names: Vec<_> = retained
                 .iter()
                 .map(|entry| {
@@ -2942,16 +2942,7 @@ fn rollback_keeps_the_shared_exclusion_block_while_a_sibling_is_initialized() {
                 })
                 .collect();
             names.sort();
-            assert_eq!(
-                names,
-                [
-                    "exclude",
-                    "pre-commit",
-                    "pre-push",
-                    "setup-guard-hooks.json"
-                ],
-                "{rollback}"
-            );
+            assert_eq!(names, ["exclude"], "{rollback}");
             assert_eq!(
                 PathBuf::from(retained[0]["shared_consumers"][0]["root"].as_str().unwrap())
                     .canonicalize()
@@ -3293,20 +3284,26 @@ fn setup_uninstall_preserves_initialized_worktree_exclusions_until_project_remov
 }
 
 #[test]
-fn new_projects_bind_commits_to_issues_through_the_default_git_guard() {
+fn init_leaves_the_git_guard_optional_and_setup_opts_in_to_bind_commits() {
     let f = Fixture::new();
     let hooks = f.root.join(".git/hooks");
     let preview = f.run(&["init", "--provider", "github", "--dry-run"]);
     assert_eq!(preview["exit"], 0, "{preview}");
     let planned = preview["evidence"].to_string();
     for stage in ["pre-commit", "pre-push"] {
-        assert!(planned.contains(stage), "{preview}");
-        assert!(!hooks.join(stage).exists());
+        assert!(!planned.contains(stage), "{preview}");
     }
     let applied = f.run(&["init", "--provider", "github"]);
     assert_eq!(applied["exit"], 0, "{applied}");
-    // The default guard pins the running CLI, never whatever `specgit` is on PATH.
+    for stage in ["pre-commit", "pre-push"] {
+        assert!(!hooks.join(stage).exists(), "init must not write {stage}");
+    }
+    assert_eq!(guard_check(&f)["status"], "not_installed");
+
+    // The explicit opt-in pins the running CLI, never whatever `specgit` is on PATH.
     // Hooks spell Windows paths for Git Bash: no verbatim prefix, forward slashes.
+    let enabled = f.run_raw(&["setup", "--hook-purpose", "guard"]);
+    assert_eq!(enabled["exit"], 0, "{enabled}");
     let running = executable::binary().canonicalize().unwrap();
     let running = running.to_str().unwrap();
     let running = running
@@ -3356,6 +3353,8 @@ fn new_projects_bind_commits_to_issues_through_the_default_git_guard() {
 fn recorded_projects_keep_an_explicit_guard_removal_and_doctor_reports_it() {
     let f = Fixture::new();
     assert_eq!(f.run(&["init", "--provider", "github"])["exit"], 0);
+    let enabled = f.run_raw(&["setup", "--hook-purpose", "guard"]);
+    assert_eq!(enabled["exit"], 0, "{enabled}");
     let removed = f.run_raw(&["setup", "--remove-hook-purpose", "guard"]);
     assert_eq!(removed["exit"], 0, "{removed}");
     let hooks = f.root.join(".git/hooks");
@@ -3406,7 +3405,7 @@ fn guard_check(f: &Fixture) -> Value {
 }
 
 #[test]
-fn init_skips_the_default_guard_for_external_or_tracked_hook_directories() {
+fn init_leaves_external_or_tracked_hook_directories_untouched() {
     for tracked in [false, true] {
         let f = Fixture::new();
         let hooks = if tracked {
@@ -3457,6 +3456,8 @@ fn a_linked_worktree_init_keeps_the_main_worktree_guard_choice() {
     let mut f = Fixture::new();
     let main = f.root.clone();
     assert_eq!(f.run(&["init", "--provider", "github"])["exit"], 0);
+    let enabled = f.run_raw(&["setup", "--hook-purpose", "guard"]);
+    assert_eq!(enabled["exit"], 0, "{enabled}");
     let removed = f.run_raw(&["setup", "--remove-hook-purpose", "guard"]);
     assert_eq!(removed["exit"], 0, "{removed}");
     let unguarded = || {

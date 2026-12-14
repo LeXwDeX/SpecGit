@@ -73,7 +73,7 @@ CLI 缺失时不要重装，也不要修改其他项目。
 逐一审阅并报告影响，包括共享 Skill 刷新。已安装版本支持时读取 setup --catalog --json，
 按当前宿主的实际能力选择集成，优先共享项目指导。普通刷新省略用途；新选宿主默认只添加指导和 Skill，
 新增 hooks 须显式选择用途。none 不新增 hooks，也不改变已有用途。用途变更只作用于 --agent 指定宿主；
-省略 --agent 时作用于所有已记录宿主。仅支持 SessionStart 和 PreToolUse：前者提供简短规则与 Skill 入口，后者提供相关上下文或恢复信息；不使用 PostToolUse、Stop 或空闲唤醒。
+省略 --agent 时作用于所有已记录宿主。仅支持 SessionStart 和 PreToolUse：二者只在需要时提供恢复或待处理通知提示，不注入规则、不要求读取 Skill；不使用 PostToolUse、Stop 或空闲唤醒。
 交付任务在 commit/push 前选择完整 Issue；较大目标使用 Milestone，并按可独立验证的结果和依赖拆分 Issue。建议 TDD 和跟进 PR CI，项目/平台要求的检查仍须完成。任务包含时继续 Issue/PR、提交推送、评审和合并；仅当任务本身包含发布时才发布。声明或收据不会扩大任务范围。只在真实阻塞或任务决策缺失时停止并说明原因。
 最后报告 CLI 实际路径和版本、项目分类和操作、改动资产、实际验证与未知项、备份和恢复方式、
 待决事项。无法读取指南时可用我已认证的 gh 会话获取，否则报告问题，不要猜测内容。
@@ -202,7 +202,7 @@ On ordinary refresh, **omit hook purposes** to preserve each recorded mode.
 `--hook-purpose` changes apply to hosts named by `--agent`, or to all recorded hosts
 when `--agent` is omitted. Check actual capability for every affected recorded host
 and choose supported purposes: `guard` installs native Git commit/push checks,
-and `context` supplies SessionStart/PreToolUse context. `observe` is recognized but
+and `context` supplies SessionStart/PreToolUse recovery hints only (no rules, no Skill-reading request). `observe` is recognized but
 declined; use bounded watch/inbox instead. For a **new** host, the request selects
 guidance/Skill only unless it explicitly requests hooks. Preview, for example,
 `setup --agent codex --dry-run --json`, then apply the same command without

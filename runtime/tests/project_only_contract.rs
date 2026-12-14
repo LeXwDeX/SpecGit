@@ -310,10 +310,8 @@ fn custom_hooks_are_project_owned_literal_commands_and_preserve_foreign_events()
         json!({"hook_event_name":"SessionStart","session_id":"ses_native-fork","cwd":root}),
     );
     assert!(
-        context["hookSpecificOutput"]["additionalContext"]
-            .as_str()
-            .unwrap()
-            .contains("Use standing task authorization")
+        context.is_null(),
+        "SessionStart injects no rules or Skill pointer: {context}"
     );
     opts.uninstall = true;
     install(&opts, &root, &private, Path::new("missing-executable")).unwrap();
@@ -322,7 +320,7 @@ fn custom_hooks_are_project_owned_literal_commands_and_preserve_foreign_events()
 }
 
 #[test]
-fn custom_host_protocol_delivers_current_checkpoint_without_gating_edits() {
+fn custom_host_protocol_session_start_is_silent_and_does_not_gate_edits() {
     let (_temp, root, private, source) = fixture();
     install_custom_context_hooks(
         &options(vec![Agent::Opencode], true),
@@ -358,22 +356,15 @@ fn custom_host_protocol_delivers_current_checkpoint_without_gating_edits() {
         json!({"hook_event_name":"SessionStart","session_id":"ses_current-checkpoint","cwd":root}),
     );
     assert!(
-        result["hookSpecificOutput"]["additionalContext"]
-            .as_str()
-            .unwrap()
-            .contains("selected Issues [41]")
+        result.is_null(),
+        "SessionStart injects no rules, Skill pointer or selected Issues: {result}"
     );
     git(&root, &["checkout", "-b", "other"]);
     let stale = invoke(
         session_start,
         json!({"hook_event_name":"SessionStart","session_id":"ses_stale-checkpoint","cwd":root}),
     );
-    assert!(
-        stale["hookSpecificOutput"]["additionalContext"]
-            .as_str()
-            .unwrap()
-            .contains("selected Issues []")
-    );
+    assert!(stale.is_null(), "{stale}");
 }
 
 #[test]

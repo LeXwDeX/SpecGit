@@ -946,9 +946,10 @@ fn configured_notification_filters_do_not_filter_direct_watch_evidence() {
     let offered = hook_output(&f, "PostToolUse", true);
     assert!(offered["hookSpecificOutput"]["additionalContext"].is_null());
     let resumed = hook_output(&f, "SessionStart", false);
+    // SessionStart carries no rules, so the filtered case is simply silent.
     let resumed_context = resumed["hookSpecificOutput"]["additionalContext"]
         .as_str()
-        .unwrap();
+        .unwrap_or_default();
     assert!(!resumed_context.contains("unverified event receipts"));
 
     let direct = f.run(&watch("lifecycle"));

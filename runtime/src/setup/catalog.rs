@@ -322,7 +322,7 @@ fn host_item(id: InstallationId, event: &'static str, purpose: &'static str) -> 
         verification: Verification {
             written: "回读事件配置和绝对 CLI 路径；Agent 记录自定义文件及维护责任。",
             loading: "开启真实新会话，确认宿主加载项目配置并触发目标事件。",
-            effect: "用真实事件确认简短规则、Skill 入口或按需上下文已送达；doctor 不验证自定义胶水，映射不证明实际加载或执行。",
+            effect: "用真实事件确认恢复提示或按需上下文已送达；doctor 不验证自定义胶水，映射不证明实际加载或执行。",
         },
         fallback: "宿主不支持时，Agent 在新会话、压缩或恢复后按需重读固定 Skill 和项目指导，并手动执行相关命令。",
         lifecycle: Lifecycle {
@@ -394,7 +394,7 @@ pub fn catalog() -> InstallationCatalog {
         host_item(
             InstallationId::SessionContext,
             "SessionStart",
-            "在 SessionStart 交付简短项目规则与固定 Skill 入口。",
+            "在 SessionStart 仅按需交付恢复提示，不注入规则、不要求读取 Skill。",
         ),
         host_item(
             InstallationId::ToolContext,
@@ -612,7 +612,7 @@ pub fn catalog() -> InstallationCatalog {
             "保持原有资产、第三方 hooks、块外人工内容和并发修改；未知所有权、损坏标记或权限冲突须保留现场并解决。",
             "精确本地 exclude 不改 Git index，不把已跟踪文件变成未跟踪，不扩大忽略范围。",
             "固定 Skill 入口供新会话、压缩和恢复后按需重读；Agent 维护自定义宿主胶水并记录其位置，SpecGit doctor 不验证该胶水或真实宿主行为。",
-            "SessionStart 提供短规则与 Skill 入口；PreToolUse 仅按需上下文；checkpoint 强制检查只在真实 Git commit/push。PostToolUse、Stop 与异步唤醒不受支持。",
+            "SessionStart 与 PreToolUse 仅按需提供恢复提示，不注入规则；checkpoint 强制检查只在真实 Git commit/push。PostToolUse、Stop 与异步唤醒不受支持。",
             "commands.argv 是参数数组；尖括号值必须替换，不能直接拼接 shell；执行前以当前共享 CLI --help/--schema 与原生参考核实条件。",
         ],
         bundles: vec![InstallationBundle {

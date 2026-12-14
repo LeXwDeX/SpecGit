@@ -1,11 +1,11 @@
 # Supported coding agents
 
-SpecGit 2.23.0 provides a native CLI and managed project guidance. One shared
+SpecGit 2.24.0 provides a native CLI and managed project guidance. One shared
 user-level `specgit` executable serves every repository and worktree. Run
 `specgit init` in every clone and worktree: it installs the common project Skill
 and stable guidance entry points. Local declarations, Skills and private receipts
-do not travel with Git. On a new project `init` also installs the native Git guard,
-so every commit binds an Issue; it does not install host hooks. Select host integration
+do not travel with Git. `init` installs no hooks, neither host hooks nor the native Git guard;
+the guard is an explicit `setup --hook-purpose guard` choice. Select host integration
 separately with `specgit setup`; it refreshes recorded hosts plus explicitly
 selected agents (`--agent generic|claude|codex|opencode`, repeatable). Setup is
 project-only and does not copy the runtime binary or scan other repositories.
@@ -121,7 +121,7 @@ any other non-regular file with `ownership_conflict`.
 
 ## Hook and permission selection
 
-Select supported SessionStart and PreToolUse hooks only. SessionStart gives brief rules and the Skill entry; PreToolUse supplies relevant context or recovery. No PostToolUse, Stop callback or idle wake is supported. `guard` configures native Git commit/push hooks; `context` needs actual host support. `observe` is recognized but declined; use bounded watch/inbox. Omission preserves exact recorded
+Select supported SessionStart and PreToolUse hooks only. SessionStart and PreToolUse supply recovery or pending-notice hints only when needed; neither injects rules or asks the Agent to read the Skill. No PostToolUse, Stop callback or idle wake is supported. `guard` configures native Git commit/push hooks; `context` needs actual host support. `observe` is recognized but declined; use bounded watch/inbox. Omission preserves exact recorded
 modes on ordinary refresh. Explicit purposes apply to hosts named by `--agent`,
 or all recorded hosts when `--agent` is omitted; keep changes within the current task.
 `none` adds no purposes and preserves valid purposes and native Git guard;
