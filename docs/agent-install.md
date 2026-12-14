@@ -148,13 +148,13 @@ specgit init --provider <provider> --json
 Init installs no hooks. The native Git guard (pre-commit/pre-push) is optional:
 add it with `specgit setup --hook-purpose guard` (preview with `--dry-run`) when
 every commit should need a selected Issue checkpoint and pushed commits should
-carry an `Issue: #N` trailer. Guard installation needs hooks inside the Git
-directory; Husky and linked worktrees need the explicit setup choice too, an
-external `core.hooksPath` is not supported and is rejected before any hook is
-written, and an existing hook that cannot be safely wrapped fails closed with no
-files written.
-An existing installation keeps its recorded choices; `doctor` reports a guard
-that was recorded but is missing.
+carry an `Issue: #N` trailer. Guard installation needs the hook path inside the
+worktree (such as Husky's `.husky/_`) or its common Git directory; an external
+`core.hooksPath` is not supported and is rejected before any hook is written, and
+an existing hook that cannot be safely wrapped fails closed with no files written.
+An existing installation keeps its recorded choices. `doctor` reports guard
+`not_installed` (health `attention`) on any initialized project whose effective
+hooks lack the guard, including one that never added it.
 
 Include `--remote`, `--target`, `--language` or `--api-host` only when selected or
 needed by the actual repository and supported by the installed schema. Existing

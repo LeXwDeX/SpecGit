@@ -27,48 +27,6 @@ fn hook(f: &delivery::Fixture, event: &str, payload: Value) -> std::process::Out
     child.wait_with_output().unwrap()
 }
 
-/// Records an interrupted native Issue write so SessionStart has recovery text to
-/// offer; without it the hook is silent.
-async fn uncertain_write_checkpoint(f: &delivery::Fixture) {
-    use specgit::{
-        identity::Provider,
-        process::Process,
-        selection::{IssueIntent, Locked, Selection},
-    };
-    let context = specgit::config::resolve(
-        &Process::default(),
-        &f.root,
-        None,
-        Some(Provider::Github),
-        None,
-    )
-    .await
-    .unwrap();
-    Locked::acquire(&context)
-        .unwrap()
-        .save(&Selection {
-            version: 2,
-            repository: context.repository.clone(),
-            project_id: 7,
-            branch: context.branch.clone().unwrap(),
-            target: "main".into(),
-            issues: vec![],
-            intents: vec![IssueIntent {
-                title: "feat: interrupted issue creation".into(),
-                body: "Specification awaiting native reconciliation.".into(),
-                labels: vec![],
-                issue: None,
-                write_started: true,
-            }],
-            adopted: vec![],
-            request: None,
-            request_write_started: false,
-            request_intent: None,
-            delivered_request: None,
-        })
-        .unwrap();
-}
-
 fn add_linked_worktree(
     root: &std::path::Path,
     branch: &str,
@@ -515,7 +473,7 @@ fn session_start_states_no_rules_for_any_label_mode_or_language() {
 #[tokio::test]
 async fn context_offer_cache_rolls_over_and_deduplicates_without_losing_new_sessions() {
     let f = delivery::Fixture::new("github");
-    uncertain_write_checkpoint(&f).await;
+    f.record_uncertain_write().await;
     let directory = f.root.join(".git/specgit-v2/hook-context");
     fs::create_dir_all(&directory).unwrap();
     let entries: Vec<_> = (0..128).map(|index| json!({"key":specgit::assets::hash(format!("older-session-{index}").as_bytes()),"digest":specgit::assets::hash(b"old context")})).collect();
@@ -755,7 +713,7 @@ async fn branch_mismatched_checkpoint_keeps_its_uncertain_write_visible() {
 #[tokio::test]
 async fn concurrent_session_start_callbacks_deliver_recovery_to_both_sessions() {
     let f = delivery::Fixture::new("github");
-    uncertain_write_checkpoint(&f).await;
+    f.record_uncertain_write().await;
     let sessions = ["concurrent-left", "concurrent-right"];
     let start = std::sync::Barrier::new(2);
     std::thread::scope(|scope| {

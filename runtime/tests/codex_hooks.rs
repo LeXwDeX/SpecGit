@@ -117,8 +117,25 @@ fn assert_silent_success(out: &Output) {
     );
     assert!(out.stderr.is_empty());
 }
-#[test]
-fn codex_generated_command_runs_and_session_start_injects_no_rules() {
+// Exit status and silence alone cannot tell a working command from one that never
+// reached the project, so delivery is proven with real recovery text.
+fn assert_recovery_delivered(out: &Output) {
+    assert!(
+        out.status.success(),
+        "status={} stdout={} stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let text = value["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{value}"));
+    assert!(text.contains("uncertain native write"), "{text}");
+    assert!(!text.contains("SKILL.md"), "{text}");
+}
+#[tokio::test]
+async fn codex_generated_command_delivers_only_recovery_context_at_session_start() {
     let f = delivery::Fixture::new("github");
     let settings = setup(&f);
     let out = event(
@@ -129,6 +146,15 @@ fn codex_generated_command_runs_and_session_start_injects_no_rules() {
         payload(&f, "SessionStart"),
     );
     assert_silent_success(&out);
+    f.record_uncertain_write().await;
+    let out = event(
+        &f,
+        &settings,
+        "SessionStart",
+        false,
+        payload(&f, "SessionStart"),
+    );
+    assert_recovery_delivered(&out);
 }
 
 #[test]
@@ -326,8 +352,8 @@ fn codex_setup_preview_refresh_uninstall_and_rollback_preserve_foreign_assets() 
     }
 }
 
-#[test]
-fn codex_generated_command_runs_shared_executable_with_shell_metacharacters() {
+#[tokio::test]
+async fn codex_generated_command_runs_shared_executable_with_shell_metacharacters() {
     use specgit::setup::{Agent, HookOptions, HookPurpose, project};
     let f = delivery::Fixture::new("github");
     let outside = tempfile::tempdir().unwrap();
@@ -366,6 +392,7 @@ fn codex_generated_command_runs_shared_executable_with_shell_metacharacters() {
     .unwrap();
     let settings: Value =
         serde_json::from_slice(&fs::read(f.root.join(".codex/hooks.json")).unwrap()).unwrap();
+    f.record_uncertain_write().await;
     let out = event(
         &f,
         &settings,
@@ -373,7 +400,7 @@ fn codex_generated_command_runs_shared_executable_with_shell_metacharacters() {
         false,
         payload(&f, "SessionStart"),
     );
-    assert_silent_success(&out);
+    assert_recovery_delivered(&out);
     let mut p = payload(&f, "PreToolUse");
     p["tool_name"] = json!("Write");
     p["tool_input"] = json!({"file_path":f.root.join(".specgit.yaml")});

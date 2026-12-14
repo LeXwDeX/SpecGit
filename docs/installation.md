@@ -107,9 +107,9 @@ For a new project, initialize its required declaration with `init` before setup.
 Init installs no hooks. The native Git guard is optional: add it with
 `specgit setup --hook-purpose guard` when every commit should bind a selected Issue
 and pushed commits should carry an `Issue: #N` trailer. Guard installation requires
-hooks inside the common Git directory (an external `core.hooksPath` is not
-supported) and fails closed without writing files when an existing hook cannot be
-safely wrapped.
+the hook path inside the worktree (such as Husky's `.husky/_`) or its common Git
+directory (an external `core.hooksPath` is not supported) and fails closed without
+writing files when an existing hook cannot be safely wrapped.
 Setup can write project agent assets without a declaration, but that alone does
 not fully initialize the project. The new-project setup default recommends the
 shared Skill and stable guidance entry point without installing agent hooks.

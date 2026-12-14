@@ -359,8 +359,9 @@ pub(super) async fn inspect(process: &Process, cwd: &Path, source: &Path) -> Ins
             evidence: json!({"assets": [], "repair_owner": "setup"}),
             diagnostic: None,
         }),
-        // Every commit must bind an Issue; an initialized project without an
-        // effective guard needs attention, whichever worktree owns the hooks.
+        // The guard is optional, but without it commits are not bound to an
+        // Issue; report that on any initialized project, whichever worktree owns
+        // the hooks, without installing anything.
         Ok(false) => match guard {
             Ok(None) if result.declaration.is_some() => {
                 match specgit::guard::installed(process, &root).await {
