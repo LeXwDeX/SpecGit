@@ -6,6 +6,7 @@ use serde::{Serialize, de::DeserializeOwned};
 /// Input cap shared with the declaration size limit. The library's reader
 /// budget does not apply to in-memory input, so the entry points check it.
 pub(crate) const MAX_BYTES: usize = 1024 * 1024;
+const MAX_REPLAYED_EVENTS: usize = 100_000;
 
 fn too_large() -> serde_saphyr::Error {
     <serde_saphyr::Error as serde::de::Error>::custom("YAML input exceeds 1 MiB")
@@ -22,14 +23,17 @@ fn options() -> serde_saphyr::Options {
     o.null_as_string = true;
     o.emit_comments = false;
     o.with_snippet = false;
-    o.alias_limits.max_total_replayed_events = 100_000;
+    // Alias cost is bounded by total replay. Counts that only grow with input
+    // size sit above what 1 MiB plus that replay can produce, so the input cap
+    // and replay limits bind before they reject a large ordinary CI file.
+    o.alias_limits.max_total_replayed_events = MAX_REPLAYED_EVENTS;
     o.alias_limits.max_replay_stack_depth = 16;
-    o.alias_limits.max_alias_expansions_per_anchor = 1_000;
+    o.alias_limits.max_alias_expansions_per_anchor = MAX_REPLAYED_EVENTS;
     let mut b = serde_saphyr::Budget::default();
     b.max_reader_input_bytes = Some(MAX_BYTES);
-    b.max_events = 200_000;
-    b.max_nodes = 100_000;
-    b.max_aliases = 1_000;
+    b.max_events = 2 * MAX_BYTES;
+    b.max_nodes = 2 * MAX_BYTES;
+    b.max_aliases = MAX_REPLAYED_EVENTS;
     b.max_anchors = 1_000;
     b.max_recorded_anchor_events = 100_000;
     b.max_recorded_anchor_bytes = 4 * MAX_BYTES;
@@ -38,6 +42,9 @@ fn options() -> serde_saphyr::Options {
     b.max_documents = 1;
     b.max_total_scalar_bytes = 4 * MAX_BYTES;
     b.max_merge_keys = 1_000;
+    // The library default rejects 100+ aliases to fewer than a tenth as many
+    // anchors, which ordinary CI files that reuse one `&defaults` hit.
+    b.enforce_alias_anchor_ratio = false;
     o.budget = Some(b);
     o
 }
@@ -192,7 +199,37 @@ mod tests {
         };
         assert!(parse(&make(10, 3)).is_ok());
         // 900 * 1000 replayed events, far over the replay budget.
-        assert!(parse(&make(1000, 900)).is_err());
+        let err = parse(&make(1000, 900)).unwrap_err().to_string();
+        assert!(err.contains("replay"), "{err}");
+    }
+
+    #[test]
+    fn many_jobs_reusing_one_small_anchor_are_accepted() {
+        // More than 1,000 aliases to one anchor, all cheap to replay.
+        let mut text = String::from(".defaults: &defaults\n  image: rust\n  tags: [docker]\n");
+        for i in 0..1500 {
+            text.push_str(&format!(
+                "job{i}:\n  <<: *defaults\n  script: [make t{i}]\n"
+            ));
+        }
+        assert!(parse(&text).is_ok());
+        assert!(from_str::<IgnoredAny>(&text).is_ok());
+    }
+
+    #[test]
+    fn large_ci_files_without_aliases_are_accepted_up_to_the_input_cap() {
+        let mut jobs = String::new();
+        for i in 0..13_000 {
+            jobs.push_str(&format!(
+                "job{i}:\n  stage: test\n  script:\n    - make t{i}\n  tags: [docker]\n"
+            ));
+        }
+        let flat = format!("[{}]", vec!["a"; 520_000].join(","));
+        for text in [jobs, flat] {
+            assert!(text.len() > 800 * 1024 && text.len() <= MAX_BYTES);
+            assert!(parse(&text).is_ok());
+            assert!(from_str::<IgnoredAny>(&text).is_ok());
+        }
     }
 
     #[test]
