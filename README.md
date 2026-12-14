@@ -233,11 +233,10 @@ native protections.
 
 The native CLI is installed once in a user-owned PATH directory and shared by
 repositories and worktrees. Run `specgit init` in every clone and worktree to
-maintain its project declaration, Skill, guidance entry and local records. On a
-new project's main worktree with hooks in the Git directory, init also installs the
-native Git guard: every commit needs a selected
-Issue, and pushed commits carry an `Issue: #N` trailer. Init does not install host
-hooks. `specgit setup` is project-only and installs or
+maintain its project declaration, Skill, guidance entry and local records. Init
+installs no hooks. The native Git guard, which makes every commit need a selected
+Issue and every pushed commit carry an `Issue: #N` trailer, is optional and added
+with `setup --hook-purpose guard`. `specgit setup` is project-only and installs or
 refreshes the shared project Skill and guidance baseline; it never copies the CLI
 into a project or scans other repositories. A new `--agent` selection adds that
 host's guidance and Skill only. Hooks require explicit `--hook-purpose guard` or
@@ -281,8 +280,10 @@ foreign files; `--refresh-only` skips missing or foreign files. After a successf
 installs one by default. Refresh failure retains the binary and reports the
 remedy `specgit skill --user`. Project Skill refresh remains separate.
 
-Host integration uses SessionStart for brief rules and the Skill entry, and
-PreToolUse for relevant context or recovery. It does not gate ordinary edits.
+Host context hooks (SessionStart and PreToolUse) inject no rules and never ask the
+Agent to read the Skill; they only offer recovery text for uncertain native
+writes or pending notices, and stay silent otherwise. Hosts discover the Skill
+and the `AGENTS.md` entry themselves. Hooks do not gate ordinary edits.
 `specgit guard --install` adds owned pre-commit and pre-push blocks
 to the effective native/custom hook path, including Husky user scripts, and
 `--uninstall` removes only those blocks. Hooks must be inside the worktree or its
@@ -296,7 +297,7 @@ After CLI upgrades, use the [project maintenance guide](docs/agent-project-refre
 to verify the executable selected by PATH and refresh each project integration.
 Omit hook purposes to preserve recorded modes; review all hosts whose assets will
 refresh. Only SessionStart and PreToolUse are supported; `observe` is declined and
-bounded `watch`/`inbox` is the fallback. The current runtime is 2.23.0. After project updates, run status and doctor, read back
+bounded `watch`/`inbox` is the fallback. The current runtime is 2.24.0. After project updates, run status and doctor, read back
 the generated Skill/guidance, then repeat dry-runs to check convergence.
 
 For a v1 project, follow the [v1 → v2 migration guide](docs/migration-v2.md) before

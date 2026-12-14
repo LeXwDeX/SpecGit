@@ -705,31 +705,6 @@ fn guard_dependencies_unchanged(dependencies: &[Change]) -> Result<(), Diagnosti
     Ok(())
 }
 
-/// Init installs the guard by default only in the main worktree and only when
-/// Git uses hooks inside the common Git directory. Tracked hook directories
-/// (such as Husky), external hook paths and linked worktrees that share another
-/// worktree's choice need an explicit `setup --hook-purpose guard`.
-pub async fn default_eligible(process: &Process, root: &Path) -> Result<bool, Diagnostic> {
-    let git_dir = git_path(
-        project::git(process, root, &["rev-parse", "--absolute-git-dir"]).await?,
-        "Git directory",
-    )?;
-    let common = git_path(
-        project::git(
-            process,
-            root,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )
-        .await?,
-        "common Git directory",
-    )?;
-    if git_dir != common {
-        return Ok(false);
-    }
-    let hooks = config::worktree::hooks(process, root).await?;
-    Ok(hooks.starts_with(&common))
-}
-
 /// Whether both guard blocks are present in the effective hook files, whichever
 /// worktree owns them. Presence does not prove that Git runs the hooks.
 pub async fn installed(process: &Process, root: &Path) -> Result<bool, Diagnostic> {
@@ -1659,7 +1634,8 @@ fn new_generation() -> Result<String, Diagnostic> {
         .map_err(|_| Diagnostic::input("Cannot create a native guard ownership generation."))?;
     Ok(crate::assets::hash(&bytes))
 }
-fn setup_wants_guard(private: &Path, root: &Path) -> Result<bool, Diagnostic> {
+/// Whether the recorded setup selection includes the guard purpose.
+pub fn setup_wants_guard(private: &Path, root: &Path) -> Result<bool, Diagnostic> {
     let snapshot = Snapshot::read(&private.join("agent-assets/ownership.json"))?;
     crate::config::worktree::setup_guard_demand(snapshot.bytes.as_deref(), root)
 }

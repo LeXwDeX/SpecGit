@@ -139,6 +139,48 @@ impl Fixture {
     pub fn state(&self) -> Value {
         snapshot::read(&self.state)
     }
+    /// Records an interrupted native Issue write in a GitHub fixture so host
+    /// context hooks have recovery text to offer; without it they are silent.
+    #[allow(dead_code)]
+    pub async fn record_uncertain_write(&self) {
+        use specgit::{
+            identity::Provider,
+            process::Process,
+            selection::{IssueIntent, Locked, Selection},
+        };
+        let context = specgit::config::resolve(
+            &Process::default(),
+            &self.root,
+            None,
+            Some(Provider::Github),
+            None,
+        )
+        .await
+        .unwrap();
+        Locked::acquire(&context)
+            .unwrap()
+            .save(&Selection {
+                version: 2,
+                repository: context.repository.clone(),
+                project_id: 7,
+                branch: context.branch.clone().unwrap(),
+                target: "main".into(),
+                issues: vec![],
+                intents: vec![IssueIntent {
+                    title: "feat: interrupted issue creation".into(),
+                    body: "Specification awaiting native reconciliation.".into(),
+                    labels: vec![],
+                    issue: None,
+                    write_started: true,
+                }],
+                adopted: vec![],
+                request: None,
+                request_write_started: false,
+                request_intent: None,
+                delivered_request: None,
+            })
+            .unwrap();
+    }
     /// Serialized with concurrently running fake forge processes.
     pub fn edit(&self, f: impl FnOnce(&mut Value)) {
         let _lock = snapshot::Lock::acquire(&self.state);

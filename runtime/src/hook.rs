@@ -2,7 +2,6 @@
 mod context;
 mod observation;
 
-use crate::declaration::{Labels, Language};
 use context::{Prepared, prepare};
 pub use observation::observe_handle;
 use observation::pending_notice;
@@ -56,8 +55,6 @@ pub async fn handle(event: &str, bytes: &[u8]) -> Output {
     }
     let Prepared {
         context,
-        language,
-        labels,
         session,
         observation,
         ..
@@ -76,29 +73,9 @@ pub async fn handle(event: &str, bytes: &[u8]) -> Output {
         Ok(_) => (None, None),
         Err(diagnostic) => return notice(diagnostic),
     };
-    let rules = if event == "SessionStart" {
-        let branch = context.branch.as_deref().unwrap_or("detached");
-        let issues = selected
-            .as_ref()
-            .map(|s| s.issues.as_slice())
-            .unwrap_or_default();
-        let label_rule = label_rule(language, labels);
-        if language == Language::Zh {
-            format!(
-                "读取项目 `.agents/skills/specgit-native/SKILL.md`。在当前任务持续授权内主动处理 Issue/Milestone，先自修复错误；TDD 与 PR 后 CI 强烈推荐，遵守平台必需检查。每次提交都绑定选定 Issue：提交或推送前准备有效 checkpoint，提交加 `Issue: #N` trailer，不用 --no-verify。{label_rule}分支 {branch}；选定 Issue {issues:?}。"
-            )
-        } else {
-            format!(
-                "Read project `.agents/skills/specgit-native/SKILL.md`. Use standing task authorization to handle Issues/Milestones and repair errors proactively. TDD and post-PR CI are strongly recommended; respect platform-required checks. Every commit binds a selected Issue: prepare a valid checkpoint before commit/push, add an `Issue: #N` trailer, never use --no-verify. {label_rule} Branch {branch}; selected Issues {issues:?}."
-            )
-        }
-    } else {
-        String::new()
-    };
+    // SessionStart injects no standing rules and never asks the agent to read the
+    // Skill: hosts discover it themselves. Only recovery notices below carry text.
     let mut offers = vec![];
-    if !rules.is_empty() {
-        offers.push(("session-rules", rules.as_str()));
-    }
     let recovery = selected.as_ref().and_then(write_recovery).or_else(|| {
         mismatched.as_ref().and_then(|selection| {
             write_recovery(selection).map(|text| {
@@ -134,26 +111,6 @@ pub async fn handle(event: &str, bytes: &[u8]) -> Output {
     Output {
         json: Some(json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":text}})),
         diagnostic: None,
-    }
-}
-
-/// The declared label mode decides when the agent passes `--tags`.
-fn label_rule(language: Language, labels: Labels) -> &'static str {
-    match (language, labels) {
-        (Language::Zh, Labels::Off) => "Label 模式 off：仅在用户或项目要求时传 --tags。",
-        (Language::Zh, Labels::Kind) => {
-            "Label 模式 kind：省略 --tags，由标题头 `type[(scope)][!]` 的 type 派生唯一 kind::<type>；不加未声明的旧 label。"
-        }
-        (Language::Zh, Labels::Project) => "Label 模式 project：--tags 只能取声明的 tags。",
-        (Language::En, Labels::Off) => {
-            "Label mode off: pass --tags only when the user or project asks."
-        }
-        (Language::En, Labels::Kind) => {
-            "Label mode kind: omit --tags so the type of the `type[(scope)][!]` header derives one kind::<type>; add no undeclared legacy labels."
-        }
-        (Language::En, Labels::Project) => {
-            "Label mode project: pass --tags only from declared tags."
-        }
     }
 }
 

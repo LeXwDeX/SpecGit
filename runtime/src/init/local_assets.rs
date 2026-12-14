@@ -159,10 +159,10 @@ pub(super) async fn apply(
         &root,
         &private_root.join("agent-assets"),
         options.mirror_claude,
-        crate::guard::default_eligible(&process, &root).await?,
     )?;
     changes.extend(integration);
-    // Pin a default guard to the running CLI, as setup does; never a PATH lookup.
+    // A guard preserved from a recorded installation is pinned to the running CLI,
+    // as setup does; never a PATH lookup.
     let guard_plan = match executable.as_ref() {
         Some((source, _)) if guard_enabled => {
             crate::guard::setup_plan_with_executable(&process, &root, guard_enabled, source).await?

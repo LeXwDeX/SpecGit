@@ -946,9 +946,10 @@ fn configured_notification_filters_do_not_filter_direct_watch_evidence() {
     let offered = hook_output(&f, "PostToolUse", true);
     assert!(offered["hookSpecificOutput"]["additionalContext"].is_null());
     let resumed = hook_output(&f, "SessionStart", false);
+    // SessionStart carries no rules, so the filtered case is simply silent.
     let resumed_context = resumed["hookSpecificOutput"]["additionalContext"]
         .as_str()
-        .unwrap();
+        .unwrap_or_default();
     assert!(!resumed_context.contains("unverified event receipts"));
 
     let direct = f.run(&watch("lifecycle"));
@@ -2387,6 +2388,7 @@ fn hook_output(f: &delivery::Fixture, event: &str, observe: bool) -> Value {
         .command(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let payload = json!({"session_id":"session-a","hook_event_name":event,"cwd":f.root,"tool_name":"Bash","tool_input":{"command":"git add --dry-run .specgit.yaml"}});
@@ -2406,6 +2408,12 @@ fn hook_output(f: &delivery::Fixture, event: &str, observe: bool) -> Value {
     }
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
+    // A silent hook must be a quiet success, not a swallowed diagnostic.
+    assert!(
+        out.stderr.is_empty(),
+        "{event}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     if out.stdout.is_empty() {
         Value::Null
     } else {

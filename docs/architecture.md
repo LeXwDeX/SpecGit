@@ -22,8 +22,9 @@ conforms to it.
 | Delivery context | `delivery_context::Workspace` | Loads and rechecks Git, declaration, and native project identity. It does not own Issue or PR write transactions. |
 
 The local runtime enforces checkpoints only at installed Git commit/push hooks.
-Host SessionStart/PreToolUse hooks offer context and recovery guidance without
-tool denial. Retired PostToolUse/Stop callbacks exit before input or state work.
+Host SessionStart/PreToolUse hooks offer recovery guidance (no standing rules, no
+Skill-reading request) without tool denial. Retired PostToolUse/Stop callbacks
+exit before input or state work.
 Missing host context is diagnostic evidence, not a request for another turn.
 
 Native writes require existing user authorization. A declaration and a
@@ -72,7 +73,7 @@ only on a lower layer. Layer 0 contains pure rules and models.
 | `forge_routes` | 0 | `identity` |
 | `guard` | 8 | `assets`, `config`, `diagnostic`, `input`, `local_exclude`, `process`, `project`, `selection` |
 | `guidance` | 2 | `assets`, `declaration`, `diagnostic`, `input`, `prompts` |
-| `hook` | 9 | `assets`, `config`, `declaration`, `diagnostic`, `input`, `process`, `project`, `selection`, `watch`, `watch_store` |
+| `hook` | 9 | `assets`, `config`, `diagnostic`, `input`, `process`, `project`, `selection`, `watch`, `watch_store` |
 | `i18n` | 0 | `declaration`, `diagnostic`, `report` |
 | `identity` | 0 | `diagnostic` |
 | `init` | 8 | `assets`, `config`, `delivery_model`, `diagnostic`, `forge`, `forge_read`, `guard`, `i18n`, `local_exclude`, `migration_assets`, `probe`, `process`, `project`, `report`, `setup`, `templates` |
@@ -289,9 +290,10 @@ The intended boundaries are:
   not parse guard JSON or perform a second independent installation. Guard
   ownership and shared-consumer preconditions are checked again under a common
   Git-directory lock before writes.
-- `hook` offers bounded local context for SessionStart/PreToolUse. It reads
-  pending notice IDs without fetching forge data or acknowledging them. Its
-  session/event offer ledger suppresses repeated text, not future Agent work.
+- `hook` offers bounded local recovery context for SessionStart/PreToolUse and
+  injects no rules. It reads pending notice IDs without fetching forge data or
+  acknowledging them. Its session/event offer ledger suppresses repeated text,
+  not future Agent work.
 
 These edges describe the intended design. Do not treat this page alone as
 evidence that an unfinished extraction or test has passed.

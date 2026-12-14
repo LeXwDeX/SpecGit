@@ -1,7 +1,7 @@
 //! Bounded input and the addressed project/branch context.
 use super::{INPUT_LIMIT, Output, notice};
 use crate::{
-    config::{self, Labels, Language},
+    config,
     diagnostic::Code,
     input,
     process::{Limits, Process},
@@ -12,8 +12,6 @@ use std::{path::PathBuf, time::Duration};
 
 pub(super) struct Prepared {
     pub(super) context: project::Context,
-    pub(super) language: Language,
-    pub(super) labels: Labels,
     pub(super) session: String,
     pub(super) observation: config::Observation,
 }
@@ -104,8 +102,6 @@ pub(super) async fn prepare(event: &str, bytes: &[u8]) -> Result<Option<Prepared
     };
     Ok(Some(Prepared {
         context,
-        language: marker.language,
-        labels: marker.validation.labels,
         session: session.to_owned(),
         observation: marker.observation,
     }))
@@ -238,14 +234,14 @@ fn offer_at(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn concurrent_sessions_each_receive_their_rules_and_keep_both_offer_records() {
+    fn concurrent_sessions_each_receive_their_offer_and_keep_both_offer_records() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         for index in 0..128 {
             super::offer_at(
                 &root,
                 &format!("older-{index}"),
-                &[("session-rules", "Read Skill")],
+                &[("write-recovery", "Recover write")],
             )
             .unwrap();
         }
@@ -260,17 +256,17 @@ mod tests {
                         let start = &start;
                         scope.spawn(move || {
                             start.wait();
-                            super::offer_at(root, session, &[("session-rules", "Read Skill")])
+                            super::offer_at(root, session, &[("write-recovery", "Recover write")])
                         })
                     })
                     .collect();
                 for thread in threads {
-                    assert_eq!(thread.join().unwrap().unwrap(), "Read Skill");
+                    assert_eq!(thread.join().unwrap().unwrap(), "Recover write");
                 }
             });
             for session in sessions {
                 assert!(
-                    super::offer_at(&root, &session, &[("session-rules", "Read Skill")])
+                    super::offer_at(&root, &session, &[("write-recovery", "Recover write")])
                         .unwrap()
                         .is_empty(),
                     "concurrent callback lost the offer record for {session}"
@@ -288,17 +284,21 @@ mod tests {
                 super::offer_at(
                     &root,
                     &format!("session-{index}"),
-                    &[("session-rules", "Read Skill")]
+                    &[("write-recovery", "Recover write")]
                 )
                 .unwrap(),
-                "Read Skill",
+                "Recover write",
                 "session {index} lost its context"
             );
         }
         assert!(
-            super::offer_at(&root, "session-1004", &[("session-rules", "Read Skill")])
-                .unwrap()
-                .is_empty()
+            super::offer_at(
+                &root,
+                "session-1004",
+                &[("write-recovery", "Recover write")]
+            )
+            .unwrap()
+            .is_empty()
         );
         let directory = root.join("specgit-v2/hook-context");
         let entries: Vec<_> = std::fs::read_dir(&directory)

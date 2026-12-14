@@ -145,15 +145,18 @@ specgit init --provider <provider> --dry-run --json
 specgit init --provider <provider> --json
 ```
 
-On a new project, init also installs the native Git guard (pre-commit/pre-push) in
-the main worktree when Git uses hooks inside the Git directory; Husky and linked
-worktrees need `setup --hook-purpose guard`. An external `core.hooksPath` is not
-supported and is rejected before any hook is written. When the default guard is
-selected and an existing hook cannot be safely wrapped, init fails closed and
-writes no files. With the guard, every commit needs a selected Issue checkpoint,
-and pushed commits carry an `Issue: #N` trailer. The dry-run lists the hook paths.
-An existing installation keeps its recorded choices; `doctor` reports a missing
-guard.
+Init installs no hooks. The native Git guard (pre-commit/pre-push) is optional:
+add it with `specgit setup --hook-purpose guard` (preview with `--dry-run`) when
+every commit should need a selected Issue checkpoint and pushed commits should
+carry an `Issue: #N` trailer. Guard installation needs the hook path inside the
+worktree (such as Husky's `.husky/_`) or its common Git directory; an external
+`core.hooksPath` is not supported and is rejected before any hook is written, and
+an existing hook that cannot be safely wrapped fails closed with no files written.
+An existing installation keeps its recorded choices. `doctor` reports guard
+`not_selected` (informational, no guidance task) for a project that never selected
+the guard, and does not ask an Agent to install it; it reports `not_installed`
+(health `attention`) only when setup recorded the guard but the effective hooks
+no longer have it.
 
 Include `--remote`, `--target`, `--language` or `--api-host` only when selected or
 needed by the actual repository and supported by the installed schema. Existing
@@ -189,7 +192,7 @@ protocol contract. The catalog is offline and independent of project setup.
 | Shared CLI and native tools | One user-level SpecGit executable shared by repositories and worktrees; authenticated `gh`/`glab` for forge work | SpecGit operations require the CLI; native Issue/PR operations also require access |
 | SpecGit Skill | Canonical task workflow | Recommended project Skill at `.agents/skills/specgit-native/SKILL.md` |
 | Static guidance | Stable entry into the Skill | Recommended `AGENTS.md` entry; may contain manual text and remain tracked |
-| Dynamic context | Current task or checkpoint context | Optional; delivered through SessionStart and PreToolUse where supported |
+| Dynamic context | Recovery and pending-notice hints only; no rules, no request to read the Skill | Optional; delivered through SessionStart and PreToolUse where supported |
 | Agent event hooks | Host protocol that loads guidance/context | Optional; inspect host discovery and trust requirements; PostToolUse, Stop and idle wake are unsupported |
 | Read-only host permissions | Optional managed allowlist that reduces per-invocation approval for approved read-only commands | Optional; requires an explicit `--agent` and a supported host (currently Claude Code only); not a sandbox, and write commands still prompt |
 | Git guard | Native commit/push checkpoint enforcement, independent of the Agent process | Optional unless project policy requires it; verify actual guard behavior |

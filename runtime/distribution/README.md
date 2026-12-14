@@ -9,7 +9,7 @@ publication still has the recovery procedure below.
 After the intended changes are merged, dispatch the workflow on `main`:
 
 ```sh
-gh workflow run release-prepare.yml --ref main -f release_version=2.23.0
+gh workflow run release-prepare.yml --ref main -f release_version=2.24.0
 ```
 
 The version must match Cargo and the private development workspace. Before dispatch,
@@ -76,9 +76,10 @@ python3 runtime/scripts/host-load-probe.py \
 
 The probe creates a temporary project, runs the installed CLI's `setup`, starts
 one bounded non-interactive session per host and checks what that host actually
-loaded: Skill discovery, project guidance, SessionStart context and PreToolUse
-context. Model traffic goes to loopback-only synthetic servers; no user
-credentials or remote model are used. Host configuration and state stay under
+loaded: Skill discovery, project guidance, a SessionStart hook that injects no
+rules (on Codex, a seeded recovery hint) and PreToolUse recovery context. Model
+traffic goes to loopback-only synthetic servers; no user credentials or remote
+model are used. Host configuration and state stay under
 the temporary directory, and the temporary project is removed afterwards. Use
 `--keep` to inspect the evidence directory.
 
@@ -119,7 +120,7 @@ through the existing authenticated `gh` session:
 ```sh
 node runtime/distribution/publish.mjs \
   --directory /absolute/native-bundle \
-  --version 2.23.0 --source <current-main-sha> --build-run <qualified-run-id> \
+  --version 2.24.0 --source <current-main-sha> --build-run <qualified-run-id> \
   --github
 ```
 

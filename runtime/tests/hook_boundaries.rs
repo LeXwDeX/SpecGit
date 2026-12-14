@@ -437,46 +437,16 @@ async fn typed_guard_plan_rejects_changed_git_layout_before_any_setup_write() {
 }
 
 #[test]
-fn session_rules_state_the_declared_label_mode() {
+fn session_start_states_no_rules_for_any_label_mode_or_language() {
     let f = delivery::Fixture::new("github");
     let tags = "tags:\n- name: area::cli\n  color: 0e8a16\n";
-    for (language, labels, extra, rule) in [
-        (
-            "en",
-            "off",
-            "",
-            "Label mode off: pass --tags only when the user or project asks.",
-        ),
-        (
-            "en",
-            "kind",
-            "",
-            "Label mode kind: omit --tags so the type of the `type[(scope)][!]` header derives one kind::<type>",
-        ),
-        (
-            "en",
-            "project",
-            tags,
-            "Label mode project: pass --tags only from declared tags.",
-        ),
-        (
-            "zh",
-            "off",
-            "",
-            "Label 模式 off：仅在用户或项目要求时传 --tags。",
-        ),
-        (
-            "zh",
-            "kind",
-            "",
-            "Label 模式 kind：省略 --tags，由标题头 `type[(scope)][!]` 的 type 派生唯一 kind::<type>",
-        ),
-        (
-            "zh",
-            "project",
-            tags,
-            "Label 模式 project：--tags 只能取声明的 tags。",
-        ),
+    for (language, labels, extra) in [
+        ("en", "off", ""),
+        ("en", "kind", ""),
+        ("en", "project", tags),
+        ("zh", "off", ""),
+        ("zh", "kind", ""),
+        ("zh", "project", tags),
     ] {
         fs::write(
             f.root.join(".specgit.yaml"),
@@ -485,31 +455,25 @@ fn session_rules_state_the_declared_label_mode() {
             ),
         )
         .unwrap();
-        let session = format!("labels-{language}-{labels}");
         let out = hook(
             &f,
             "SessionStart",
-            json!({"session_id":session,"hook_event_name":"SessionStart","cwd":f.root}),
+            json!({"session_id":format!("labels-{language}-{labels}"),"hook_event_name":"SessionStart","cwd":f.root}),
         );
         assert!(out.status.success(), "{out:?}");
-        let context: Value = serde_json::from_slice(&out.stdout).unwrap();
-        let text = context["hookSpecificOutput"]["additionalContext"]
-            .as_str()
-            .unwrap();
-        assert!(text.contains(rule), "{language}/{labels}: {text}");
-        let others = ["off", "kind", "project"]
-            .into_iter()
-            .filter(|m| *m != labels);
-        for other in others {
-            assert!(!text.contains(&format!("mode {other}")), "{text}");
-            assert!(!text.contains(&format!("模式 {other}")), "{text}");
-        }
+        assert!(
+            out.stdout.is_empty(),
+            "{language}/{labels}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(out.stderr.is_empty());
     }
 }
 
-#[test]
-fn context_offer_cache_rolls_over_and_deduplicates_without_losing_new_sessions() {
+#[tokio::test]
+async fn context_offer_cache_rolls_over_and_deduplicates_without_losing_new_sessions() {
     let f = delivery::Fixture::new("github");
+    f.record_uncertain_write().await;
     let directory = f.root.join(".git/specgit-v2/hook-context");
     fs::create_dir_all(&directory).unwrap();
     let entries: Vec<_> = (0..128).map(|index| json!({"key":specgit::assets::hash(format!("older-session-{index}").as_bytes()),"digest":specgit::assets::hash(b"old context")})).collect();
@@ -522,12 +486,11 @@ fn context_offer_cache_rolls_over_and_deduplicates_without_losing_new_sessions()
     let first = hook(&f, "SessionStart", payload.clone());
     assert!(first.status.success());
     let offered: Value = serde_json::from_slice(&first.stdout).unwrap();
-    assert!(
-        offered["hookSpecificOutput"]["additionalContext"]
-            .as_str()
-            .unwrap()
-            .contains("SKILL.md")
-    );
+    let text = offered["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(text.contains("uncertain native write"), "{text}");
+    assert!(!text.contains("SKILL.md"), "{text}");
     let repeated = hook(&f, "SessionStart", payload);
     assert!(repeated.status.success());
     assert!(repeated.stdout.is_empty());
@@ -620,15 +583,12 @@ async fn failed_pending_context_read_can_retry_all_offers_in_the_same_session() 
     let text = output["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap();
-    for expected in [
-        "SKILL.md",
-        "uncertain native write",
-        "unverified event receipts",
-    ] {
+    for expected in ["uncertain native write", "unverified event receipts"] {
         assert!(text.contains(expected), "missing {expected}: {text}");
     }
+    assert!(!text.contains("SKILL.md"), "{text}");
     let offered: Value = serde_json::from_slice(&fs::read(&offers).unwrap()).unwrap();
-    assert_eq!(offered["entries"].as_array().unwrap().len(), 3);
+    assert_eq!(offered["entries"].as_array().unwrap().len(), 2);
     let repeated = hook(&f, "SessionStart", payload);
     assert!(repeated.status.success());
     assert!(repeated.stdout.is_empty());
@@ -743,13 +703,17 @@ async fn branch_mismatched_checkpoint_keeps_its_uncertain_write_visible() {
     assert!(text.contains("uncertain native write"), "{text}");
     assert!(text.contains(&format!("\"{recorded}\"")), "{text}");
     assert!(text.contains("not the current checkpoint"), "{text}");
-    // The foreign checkpoint's Issues are not presented as current.
-    assert!(text.contains("elsewhere"), "{text}");
+    // No rules or selected-Issue summary accompany the recovery text.
+    assert!(
+        !text.contains("SKILL.md") && !text.contains("selected Issues"),
+        "{text}"
+    );
 }
 
-#[test]
-fn concurrent_session_start_callbacks_deliver_rules_to_both_sessions() {
+#[tokio::test]
+async fn concurrent_session_start_callbacks_deliver_recovery_to_both_sessions() {
     let f = delivery::Fixture::new("github");
+    f.record_uncertain_write().await;
     let sessions = ["concurrent-left", "concurrent-right"];
     let start = std::sync::Barrier::new(2);
     std::thread::scope(|scope| {
@@ -781,7 +745,7 @@ fn concurrent_session_start_callbacks_deliver_rules_to_both_sessions() {
                 delivered["hookSpecificOutput"]["additionalContext"]
                     .as_str()
                     .unwrap()
-                    .contains("SKILL.md")
+                    .contains("uncertain native write")
             );
         }
     });

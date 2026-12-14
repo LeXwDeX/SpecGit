@@ -11,7 +11,7 @@ description: SpecGit 是装在 PATH 上的用户级 `specgit` CLI（Rust 原生 
 - checkpoint 是当前分支/worktree 所选 Issue 的本地记录，存放在 Git 私有目录。原生 Git guard 在 commit/push 时检查它和 `Issue: #N` trailer。
 - 先读项目 AGENTS.md、用户目标和本地 `.specgit.yaml`。规格和进度写在 Issue；验证和评审链接放在 PR/MR 讨论里。不在步骤 Issue 或其他任务系统里重复证据。
 - GitHub/GitLab 负责 CI、平台评审、分支保护、实际合并和常规 Issue 关闭。
-- SpecGit 生成的本地资产（`.specgit.yaml` 和生成的 `specgit-native` Skill）必须保持 untracked：不要 `git add -f`，不要提交其新增或修改；原生 Git guard 会拒绝这类暂存。历史遗留的已跟踪副本用授权的 `git rm --cached <path>` 清理，工作区文件保留。
+- SpecGit 生成的本地资产（`.specgit.yaml` 和生成的 `specgit-native` Skill）必须保持 untracked：不要 `git add -f`，不要提交其新增或修改；已安装的原生 Git guard 会拒绝这类暂存。历史遗留的已跟踪副本用授权的 `git rm --cached <path>` 清理，工作区文件保留。
 
 ## 命令速查
 
@@ -44,7 +44,7 @@ SpecGit 已安装时优先使用；缺失或缺少某项能力时，主动使用
 已退役的 v1 命令和参数不是 v2 别名；旧集成在 v2 交付前先预览 `migrate`。
 
 运行时检查有界输入、项目/分支身份、写入意图、并发变化、原生引用和资产归属。平台只读句柄不能合并、关闭 Issue 或修改平台设置。
-已安装的原生 Git guard 在 commit/push 时检查本地 checkpoint 和 Issue trailer。宿主 hooks 在 SessionStart 和 PreToolUse 提供上下文；普通编辑不是 checkpoint 门禁。
+已安装的原生 Git guard 在 commit/push 时检查本地 checkpoint 和 Issue trailer。宿主 hooks 在 SessionStart 和 PreToolUse 只在需要时提供恢复提示；普通编辑不是 checkpoint 门禁。
 规格质量、修复范围和完成证据由 Agent 判断。标题/正文规则可选；标签规则见下文。评审和文档策略以仓库指导为准。
 
 ## 探查原生环境
@@ -119,7 +119,7 @@ commit/push 前，用 `issue --inspect` 查找重复的 WHY，并用 `issue` 选
 在当前任务内，用已认证的原生 gh/glab 查找重复 WHY，创建或认领包含 Why / Scope / Approach / Acceptance 的完整 Issue，并回读其原生 ID 和正文。可行时用该精确 ID 恢复 SpecGit。
 仅当同一缺陷仍阻碍其关联修复时，才可使用有记录的单任务本地 checkpoint 例外；修复后恢复正常检查。不得全局禁用 guard，也不得绕过任务范围、平台保护、必需验证或原生交付回读。
 
-每个提交都为所选 Issue 带 `Issue: #N` trailer（`git commit --trailer "Issue: #12"` 或消息最后一行）；pre-push 拒绝缺少 trailer 的新提交。不得使用 `--no-verify`。
+每个提交都为所选 Issue 带 `Issue: #N` trailer（`git commit --trailer "Issue: #12"` 或消息最后一行）；已安装 guard 时，pre-push 拒绝缺少 trailer 的新提交。不得使用 `--no-verify`。
 一次交付可选多个 Issue：`issue <ID> <ID>...`；在同一分支再运行 `issue <ID>` 是追加。pre-push 报告提交只指向未选 Issue 时，属于本次交付就追加选择并保留 trailer；否则修正写错的 trailer 或把提交移到各自的交付。汇聚多个分支的工作时，在新 worktree 建汇总分支并一次选齐，不删除或改名原分支。
 一旦 `pr --status`/`watch` 确认记录的请求已合并，checkpoint 即已交付：更新目标分支，然后用 `issue <标题或 ID> --branch <name>` 开始下一项。
 
@@ -131,7 +131,7 @@ commit/push 前，用 `issue --inspect` 查找重复的 WHY，并用 `issue` 选
 项目接入始终限于项目级。选择能力前先看 `specgit setup --catalog --json`。该离线目录不需要仓库、Git 或平台 CLI，也不读写项目状态。分别验证写入的资产、宿主加载和实际效果。
 优先使用项目 `.agents/` 共享 Skill。Agent 自行维护的宿主胶水不在 SpecGit 收据和 doctor 检查范围内。上下文压缩后按需重读本 Skill。
 
-共享 CLI 单独安装；setup 从不复制项目内可执行文件。`init` 为每个 clone/worktree 创建声明、Skill 和稳定入口；新项目还会获得原生 Git guard，使每个提交都绑定 Issue。
+共享 CLI 单独安装；setup 从不复制项目内可执行文件。`init` 为每个 clone/worktree 创建声明、Skill 和稳定入口；`init` 不安装任何 hook；原生 Git guard（使每个提交都绑定 Issue）是可选项，用 `setup --hook-purpose guard` 显式开启。
 新的 `setup` 默认安装共享 Skill/入口；已有安装保留原选择。setup、刷新或卸载先用 `--dry-run` 预览。已证明归属的旧 init/setup 块在刷新时迁移。
 未知的可选能力不阻碍适用工作；使用 init 显式的人工观察回退，并保留 auto-merge 偏好，除非选择了变更。
 唯一的用户级资产是用户显式用 `specgit skill --user` 安装的 Skill，位于 `~/.agents/skills/specgit-native/SKILL.md`（Windows 为 `%USERPROFILE%`）。`specgit update` 仅在其受管时刷新它，默认不安装。不安装全局 hooks 或全局状态。
@@ -144,7 +144,7 @@ setup 验证并复用独立 guard，但不接管其归属。保留不受支持�
 init/setup 在 Git 本地 `info/exclude` 中维护一个块，覆盖 `.specgit.yaml` 和生成的 SpecGit Skill 文件。人工指导和其他 Skill 保持可见；从不排除整个 agent 目录。检查仓库/用户忽略规则；`local_exclusion` 报告已跟踪文件，从不修改索引。
 提交显式取消跟踪会在跨越该提交的 checkout 中删除这些文件：保留声明和人工编辑，重新运行 init 以再生成 Skill。恢复丢失的声明，或使用 `specgit init --config-file <original>`；`specgit remove` 同样需要它。
 
-宿主注册仅限 SessionStart 和 PreToolUse。SessionStart 简述规则并指向本 Skill；PreToolUse 补充必要的上下文和恢复提示，不拒绝普通工具，不重复完整规则。
+宿主注册仅限 SessionStart 和 PreToolUse。SessionStart 和 PreToolUse 只在有未完成原生写入或待处理通知时提供恢复提示，不注入规则、不要求读取本 Skill，不拒绝普通工具。
 PostToolUse/Stop 和空闲唤醒已退役；旧回调在读取输入前静默返回。`--opencode-async-rewake` 不会恢复它们。官方 OpenCode 只保留指导和 Skill；自定义回调需要 `--opencode-claude-hooks` 支持。核对已安装和已拒绝的用途及原因。
 不支持自动观察时，回退为 Agent 运行的有界 watch/inbox。只读取当前分支的上下文；保留其他 checkpoint。根据工具结果修复真实的 commit/push 失败，不把脏状态或未选择 Issue 变成对话提问。
 验证实际行为；仅有注册不够。不要通过导入复制受管 hooks。省略用途时保留已记录的选择；`none` 不添加 hooks。`--remove-hook-purpose guard|context` 只移除一个用途并保留其余，作用于指定的 `--agent` 宿主，省略时作用于所有已记录宿主。
