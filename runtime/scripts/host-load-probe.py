@@ -36,6 +36,8 @@ OUTPUT_LIMIT = 8_388_608
 EVIDENCE_LIMIT = 2_097_152
 HOSTS = ("claude", "codex", "opencode")
 SKILL_NAME = "specgit-native"
+# Retired SessionStart rule text. SessionStart injects no rules and no
+# Skill-reading request, so neither marker may reach a model request.
 SESSION_RULE = "never use --no-verify"
 SESSION_MARKER = "Read project `.agents/skills/specgit-native/SKILL.md`"
 GUIDANCE_MARKER = "Read project-root `.agents/skills/specgit-native/SKILL.md`"
@@ -352,6 +354,16 @@ def parse_opencode_hooks(log_path):
 def hook_summary(events, name):
     runs = events.get(name, [])
     return bool(runs) and all(run["exit"] == 0 for run in runs) and any(run["stdout"] > 0 for run in runs)
+
+
+def hook_ran(events, name):
+    """The hook ran and succeeded; silence is a valid result without recovery text."""
+    runs = events.get(name, [])
+    return bool(runs) and all(run["exit"] == 0 for run in runs)
+
+
+def no_session_rules(text):
+    return SESSION_RULE not in text and SESSION_MARKER not in text
 
 
 class BoundedHandler(http.server.BaseHTTPRequestHandler):
@@ -728,12 +740,12 @@ def probe_claude(binary, executable, args, root):
             and event.get("exit_code") == 0
             for event in hook_events
         )
-        session_context = SESSION_RULE in first_text
+        session_quiet = no_session_rules(first_text)
         report["checks"]["session_start"] = checked(
-            PASS if session_hook and session_context else FAIL,
-            "SessionStart hook succeeded and its rules reached the model request"
-            if session_hook and session_context
-            else "SessionStart hook success=%s, context in first model request=%s" % (session_hook, session_context),
+            PASS if session_hook and session_quiet else FAIL,
+            "SessionStart hook succeeded and injected no rules into the model request"
+            if session_hook and session_quiet
+            else "SessionStart hook success=%s, no rules in first model request=%s" % (session_hook, session_quiet),
         )
         pretool_hook = any(
             event.get("hook_event") == "PreToolUse"
@@ -844,8 +856,11 @@ def probe_opencode(binary, executable, args, root):
         if not hooks_supported:
             report["checks"]["session_start"] = checked(NOT_SUPPORTED, "this OpenCode build has no verified SessionStart integration")
             report["checks"]["pretool_context"] = checked(NOT_SUPPORTED, "this OpenCode build has no verified PreToolUse integration")
+        # SessionStart is silent without recovery text and records no offer, so
+        # wait for its logged completion before seeding the PreToolUse recovery.
+        session_log = os.path.join(root, "xdg", "data", "opencode", "log", "opencode.log")
         waiting = wait_until(
-            lambda: Path(project, ".git", "specgit-v2", "hook-context", "offers.json").is_file(),
+            lambda: hook_ran(parse_opencode_hooks(session_log)["events"], "SessionStart"),
             timeout=8,
         )
         report["evidence"]["session_start_state"] = waiting
@@ -915,14 +930,14 @@ def probe_opencode(binary, executable, args, root):
             else "guidance in model request=%s, InstructionsLoaded AGENTS.md=%s" % (GUIDANCE_MARKER in model_text, guidance_event),
         )
         if hooks_supported:
-            session_hook = hook_summary(hook_log["events"], "SessionStart") and waiting
-            session_context = SESSION_MARKER in model_text and SESSION_RULE in model_text
+            session_hook = hook_ran(hook_log["events"], "SessionStart") and waiting
+            session_quiet = no_session_rules(model_text)
             report["checks"]["session_start"] = checked(
-                PASS if session_hook and session_context else FAIL,
-                "SessionStart hook succeeded, recorded the offer and its rules reached the model request"
-                if session_hook and session_context
-                else "SessionStart hook=%s, offer state=%s, context in model request=%s"
-                % (session_hook, waiting, session_context),
+                PASS if session_hook and session_quiet else FAIL,
+                "SessionStart hook succeeded and injected no rules into the model request"
+                if session_hook and session_quiet
+                else "SessionStart hook=%s, completed before seeding=%s, no rules in model request=%s"
+                % (session_hook, waiting, session_quiet),
             )
             pretool_hook = hook_summary(hook_log["events"], "PreToolUse")
             pretool_messages = RECOVERY_MARKER in conversation_text
@@ -985,6 +1000,10 @@ def probe_codex(binary, executable, args, root):
             encoding="utf8",
         )
         env.update({"CODEX_HOME": codex_home, "FIXTURE_API_KEY": "sk-fixture"})
+        # SessionStart only speaks when there is something to recover; seed an
+        # unresolved native write so its delivery is observable in the request.
+        seed_ok, seed_detail = seed_pending_write(binary, project, env)
+        report["evidence"]["pending_write"] = seed_detail
         result = run_bounded(
             [
                 executable, "exec", "--json", "--ephemeral", "--skip-git-repo-check",
@@ -1017,9 +1036,9 @@ def probe_codex(binary, executable, args, root):
             "AGENTS.md instructions reached the model transport" if guidance_ok else "AGENTS.md instructions were not observed in the model request",
         )
         hook_state = Path(project, ".git", "specgit-v2", "hook-context", "offers.json").is_file()
-        session_context = SESSION_RULE in first_text
+        session_context = seed_ok and RECOVERY_MARKER in first_text and no_session_rules(first_text)
         if hooks_written and hook_state and session_context:
-            report["checks"]["session_start"] = checked(PASS, "SessionStart hook ran and its rules reached the model request")
+            report["checks"]["session_start"] = checked(PASS, "SessionStart hook ran and only its recovery text reached the model request")
             report["checks"]["pretool_context"] = checked(NOT_CHECKED, "this probe does not drive a tool call for Codex")
             report["hooks_supported"] = True
         else:
@@ -1061,6 +1080,10 @@ def self_test():
         }
         if not hook_summary(events["events"], "SessionStart") or not hook_summary(events["events"], "PreToolUse"):
             raise RuntimeError("hook summary did not accept successful non-empty runs")
+        if not hook_ran({"SessionStart": [{"exit": 0, "stdout": 0}]}, "SessionStart"):
+            raise RuntimeError("a silent successful SessionStart run was not accepted")
+        if no_session_rules(SESSION_RULE) or not no_session_rules("recovery only"):
+            raise RuntimeError("retired SessionStart rule markers were not detected")
         report = host_report("fixture")
         report["checks"]["skill"] = checked(PASS, "fixture")
         finalize(report)

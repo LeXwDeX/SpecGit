@@ -183,6 +183,19 @@ fn checkpoint(root: &Path) {
         "request":null,"request_intent":null,"request_write_started":false
     })).unwrap()).unwrap();
 }
+/// A checkpoint with an interrupted native Issue write, so the context hook has
+/// recovery text to deliver; silence alone cannot prove the command ran.
+fn uncertain_checkpoint(root: &Path) {
+    fs::write(root.join(".git/specgit-v2/selection.json"), serde_json::to_vec(&json!({
+        "version":2,"repository":{"provider":"github","host":"github.com","path":"owner/repo"},
+        "project_id":7,"branch":"main","target":"main","issues":[41],
+        "intents":[
+            {"title":"feat: fixture","body":"## Why\nfixture\n\n## Scope\nfixture\n\n## Approach\nfixture\n\n## Acceptance\nfixture","labels":[],"issue":41,"write_started":true},
+            {"title":"feat: interrupted","body":"## Why\nfixture\n\n## Scope\nfixture\n\n## Approach\nfixture\n\n## Acceptance\nfixture","labels":[],"issue":null,"write_started":true}
+        ],
+        "request":null,"request_intent":null,"request_write_started":false
+    })).unwrap()).unwrap();
+}
 #[cfg(any(windows, test))]
 fn git_bash(git: &Path) -> Option<PathBuf> {
     git.ancestors()
@@ -359,6 +372,22 @@ fn custom_host_protocol_session_start_is_silent_and_does_not_gate_edits() {
         result.is_null(),
         "SessionStart injects no rules, Skill pointer or selected Issues: {result}"
     );
+    // Delivery through the custom host protocol is proven with real recovery
+    // text, which carries no rules, Skill pointer or selected Issues.
+    uncertain_checkpoint(&root);
+    let recovery = invoke(
+        session_start,
+        json!({"hook_event_name":"SessionStart","session_id":"ses_recovery-checkpoint","cwd":root}),
+    );
+    let text = recovery["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{recovery}"));
+    assert!(text.contains("uncertain native write"), "{text}");
+    assert!(
+        !text.contains("SKILL.md") && !text.contains("selected Issues"),
+        "{text}"
+    );
+    checkpoint(&root);
     git(&root, &["checkout", "-b", "other"]);
     let stale = invoke(
         session_start,

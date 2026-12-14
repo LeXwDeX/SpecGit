@@ -360,8 +360,9 @@ pub(super) async fn inspect(process: &Process, cwd: &Path, source: &Path) -> Ins
             diagnostic: None,
         }),
         // The guard is optional, but without it commits are not bound to an
-        // Issue; report that on any initialized project, whichever worktree owns
-        // the hooks, without installing anything.
+        // Issue. Report it on any initialized project without installing
+        // anything; the selection is this worktree's own setup record, while
+        // presence is read from the effective hooks, whichever worktree owns them.
         Ok(false) => match guard {
             Ok(None) if result.declaration.is_some() => {
                 match specgit::guard::installed(process, &root).await {
