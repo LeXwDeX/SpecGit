@@ -6,6 +6,10 @@ and [release procedure](runtime/distribution/README.md).
 
 # Unreleased
 
+# 2.24.1
+
+- Update locked dependencies to clear the failing native dependency audit. `serde_json` moves from 1.0.154 to 1.0.157, which fixes RUSTSEC-2026-0650 (stack overflow when parsing untrusted input), RUSTSEC-2026-0649 (`RawValue` deserialized from a map skipped JSON validation) and RUSTSEC-2026-0659 (non-UTF-8 error message for a `bool` map key). `serde`, `serde_core` and `serde_derive` move to 1.0.230, `pin-project-lite` to 0.2.19 and `rustix` to 1.1.6, replacing yanked or unsound versions. Only `runtime/Cargo.lock` changes; no command, input, output or behavior changes. `unsafe-libyaml` (RUSTSEC-2024-0449, unmaintained, reached through `serde_yaml_ng`) remains as a reported warning, not a vulnerability.
+
 # 2.24.0
 
 - Stop injecting rules at session start. The host `context` hook's `SessionStart` no longer adds standing rules (Issue binding, trailers, label mode, branch and selected Issues) to every session and no longer asks the Agent to read the project Skill; hosts discover the Skill themselves and load the `AGENTS.md` entry. **Behavior change:** `SessionStart` and `PreToolUse` now emit context only when there is something to recover, namely an uncertain native write or pending unverified event receipts, and emit nothing otherwise. Recovery hints, per-session de-duplication and the `PreToolUse` behavior are unchanged. Recorded hook configuration needs no change, because the hook command and its registrations are the same.
