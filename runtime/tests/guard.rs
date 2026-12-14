@@ -573,6 +573,22 @@ async fn install_rejects_project_local_executable() {
     assert!(!hook_path(temp.path(), "pre-commit").exists());
 }
 
+// Regression for #1000 through the real entry: an orphan registry entry that
+// lost its `gitdir` marker, or a stray file, must not block hook installation.
+#[test]
+fn install_ignores_orphan_worktree_registry_entries() {
+    let temp = fixture();
+    let registry = temp.path().join(".git/worktrees");
+    let orphan = registry.join("gone/specgit-v2");
+    fs::create_dir_all(&orphan).unwrap();
+    fs::write(orphan.join("selection.json"), b"{}\n").unwrap();
+    fs::write(registry.join(".DS_Store"), b"").unwrap();
+    let result = manage(temp.path(), "--install");
+    assert!(result.status.success(), "{result:?}");
+    assert!(hook_path(temp.path(), "pre-commit").exists());
+    assert!(orphan.join("selection.json").is_file());
+}
+
 #[cfg(unix)]
 #[test]
 fn pre_push_stdin_read_error_fails_closed_but_eof_succeeds() {

@@ -330,9 +330,14 @@ pub fn source_in_same_repository_checkout(source: &Path, root: &Path) -> Result<
         }
         let entry = entry.map_err(|_| Diagnostic::input("Git worktree registry is incomplete."))?;
         let unreadable = || Diagnostic::input("Git worktree metadata cannot be read.");
-        // A stray regular file in the registry names no checkout; Git ignores it.
-        if entry.file_type().map_err(|_| unreadable())?.is_file() {
-            continue;
+        // Git reads `<entry>/gitdir` through the entry, so a stray regular file,
+        // special file or link that does not resolve to a directory names no
+        // checkout and Git ignores it.
+        match std::fs::metadata(entry.path()) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(unreadable()),
         }
         let gitdir = entry.path().join("gitdir");
         // An entry without `gitdir` names no checkout: Git ignores it and only
@@ -1794,6 +1799,14 @@ mod tests {
         // A stray regular file in the registry names no checkout either.
         fs::write(registry.join(".DS_Store"), b"").unwrap();
         assert!(!source_in_same_repository_checkout(&outside, &project).unwrap());
+
+        // Nor does a link to a file or a dangling link, which Git also ignores.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, registry.join("file-link")).unwrap();
+            std::os::unix::fs::symlink(base.join("missing"), registry.join("dangling")).unwrap();
+            assert!(!source_in_same_repository_checkout(&outside, &project).unwrap());
+        }
 
         // A live linked checkout is still found next to the orphan entry.
         let linked = base.join("linked");
