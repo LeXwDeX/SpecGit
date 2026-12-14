@@ -6,6 +6,8 @@ and [release procedure](runtime/distribution/README.md).
 
 # Unreleased
 
+# 2.25.3
+
 - Stop reporting `ownership_conflict` for managed project assets that Git rewrote with other mode bits. Git records only the executable bit, so a checkout or pull turned files that SpecGit had created as owner-only (0600) into 0644 and the next `init`, `setup`, `doctor` or `remove` asked for manual alignment, again and again, although the content was unchanged. For an asset Git tracks, permissions are now compared only on what Git can express: the executable bit and the read-only state, and the observed mode may not gain other-write or change its setuid, setgid or sticky bits (a file rewritten as 0644 or 0664 is accepted, one made world-writable is not). A file Git does not track, a tracking lookup that fails, and private state (receipts, journals, locks, selection) are still compared bit for bit, and content digests, ownership proof, the re-check after locking, atomic replacement and transaction recovery are unchanged. (#1004)
 - **Compatibility changes.**
   - Newly created guidance, Skill, declaration and host hook or settings files are no longer owner-only (0600). They get the mode an ordinary new file gets under the process umask (usually 0644), and the transaction journal records that mode. Private state files stay 0600. Existing files are never chmod'ed, and journals written by earlier versions stay readable: a recorded 0600 still matches an observed 0600 and, for a tracked file, 0644.
