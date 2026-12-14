@@ -27,10 +27,11 @@ fn invalid(message: &str) -> Diagnostic {
 ///
 /// Relative paths are anchored at `cwd`; `.` components are dropped and `..`
 /// components are folded lexically, so `./x` and `../x` name the same file the
-/// user typed. A `..` is folded only when the component it removes is not a
-/// symbolic link; otherwise the path is returned unfolded so `safe_path`
-/// rejects it instead of reading a different file than the operating system
-/// would. `..` at the filesystem root stays at the root.
+/// user typed. A `..` is folded only when the component it removes is an
+/// existing directory that is not a symbolic link; otherwise (a symbolic link,
+/// a regular file or a missing component) the path is returned unfolded so
+/// `safe_path` rejects it instead of reading a file the operating system would
+/// not. `..` at the filesystem root stays at the root.
 pub fn resolve_input(cwd: &Path, path: &Path) -> std::path::PathBuf {
     use std::path::Component;
     let mut resolved = std::path::PathBuf::new();
@@ -43,11 +44,13 @@ pub fn resolve_input(cwd: &Path, path: &Path) -> std::path::PathBuf {
         match part {
             Component::CurDir => {}
             Component::ParentDir => {
-                if std::fs::symlink_metadata(&resolved).is_ok_and(|m| m.file_type().is_symlink()) {
-                    return joined;
-                }
                 match resolved.components().next_back() {
                     Some(Component::Normal(_)) => {
+                        // `symlink_metadata` does not follow the leaf, so a
+                        // symbolic link is never reported as a directory.
+                        if !std::fs::symlink_metadata(&resolved).is_ok_and(|m| m.is_dir()) {
+                            return joined;
+                        }
                         resolved.pop();
                     }
                     Some(Component::RootDir) => {}
@@ -346,6 +349,18 @@ mod resolve_input_tests {
                 expected,
                 "{spelled}"
             );
+        }
+    }
+
+    #[test]
+    fn parent_of_a_file_or_missing_component_is_not_folded() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path().canonicalize().unwrap();
+        std::fs::write(cwd.join(".specgit.yaml"), "").unwrap();
+        for spelled in [".specgit.yaml/../other.yaml", "missing/../other.yaml"] {
+            let resolved = resolve_input(&cwd, Path::new(spelled));
+            assert_eq!(resolved, cwd.join(spelled), "{spelled}");
+            assert!(crate::assets::safe_path(&resolved).is_err(), "{spelled}");
         }
     }
 
