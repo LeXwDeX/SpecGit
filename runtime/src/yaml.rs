@@ -3,8 +3,13 @@
 //! Limits are explicit so a dependency default change cannot loosen them silently.
 use serde::{Serialize, de::DeserializeOwned};
 
-/// Input cap shared with the declaration size limit.
+/// Input cap shared with the declaration size limit. The library's reader
+/// budget does not apply to in-memory input, so the entry points check it.
 pub(crate) const MAX_BYTES: usize = 1024 * 1024;
+
+fn too_large() -> serde_saphyr::Error {
+    <serde_saphyr::Error as serde::de::Error>::custom("YAML input exceeds 1 MiB")
+}
 
 fn options() -> serde_saphyr::Options {
     let mut o = serde_saphyr::Options::default();
@@ -38,15 +43,39 @@ fn options() -> serde_saphyr::Options {
 }
 
 pub(crate) fn from_slice<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_saphyr::Error> {
+    if bytes.len() > MAX_BYTES {
+        return Err(too_large());
+    }
     serde_saphyr::from_slice_with_options(bytes, options())
 }
 
 pub(crate) fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_saphyr::Error> {
+    if text.len() > MAX_BYTES {
+        return Err(too_large());
+    }
     serde_saphyr::from_str_with_options(text, options())
 }
 
+/// Output style is pinned so a dependency default change cannot alter the
+/// bytes written for an unchanged declaration.
+fn serializer_options() -> serde_saphyr::SerializerOptions {
+    let mut o = serde_saphyr::SerializerOptions::default();
+    o.indent_step = 2;
+    o.compact_list_indent = true;
+    o.anchor_generator = None;
+    o.min_fold_chars = 32;
+    o.folded_wrap_chars = 80;
+    o.tagged_enums = false;
+    o.prefer_block_scalars = true;
+    o.quote_all = false;
+    // YAML 1.1 spellings such as `off` and `yes` stay quoted for other readers.
+    o.yaml_12 = false;
+    o.no_lang_directive = false;
+    o
+}
+
 pub(crate) fn to_string<T: Serialize>(value: &T) -> Result<String, serde_saphyr::ser::Error> {
-    serde_saphyr::to_string(value)
+    serde_saphyr::to_string_with_options(value, serializer_options())
 }
 
 #[cfg(test)]
@@ -177,15 +206,54 @@ mod tests {
                 .collect::<String>()
         };
         assert!(parse(&block(8)).is_ok());
-        assert!(parse(&block(2_000)).is_err());
+        // Kept under the input cap so the depth limit, not the cap, rejects it.
+        let deep = block(200);
+        assert!(deep.len() < MAX_BYTES);
+        assert!(parse(&deep).is_err());
     }
 
     #[test]
     fn oversized_scalars_and_extra_documents_are_rejected() {
         assert!(parse(&format!("k: {}\n", "a".repeat(1024))).is_ok());
-        // Five MiB is over the 4 MiB scalar budget without needing gigabytes of input.
-        assert!(parse(&format!("k: {}\n", "a".repeat(5 * 1024 * 1024))).is_err());
+        // A scalar replayed through aliases can exceed the 4 MiB scalar budget
+        // from input that is itself under the cap.
+        let replay = |refs: usize| {
+            format!(
+                "a: &a {}\nb: [{}]\n",
+                "a".repeat(900 * 1024),
+                vec!["*a"; refs].join(",")
+            )
+        };
+        assert!(parse(&replay(3)).is_ok());
+        let over = replay(5);
+        assert!(over.len() < MAX_BYTES);
+        assert!(parse(&over).is_err());
         assert!(parse("a: 1\n---\nb: 2\n").is_err());
+    }
+
+    #[test]
+    fn in_memory_input_over_the_cap_is_rejected_even_without_large_scalars() {
+        // Comments produce no events or scalars, so only the input cap catches this.
+        let line = "# padding padding padding padding padding padding\n";
+        let fits = format!("a: 1\n{}", line.repeat((MAX_BYTES - 16) / line.len()));
+        assert!(fits.len() <= MAX_BYTES);
+        assert!(parse(&fits).is_ok());
+        let over = format!("a: 1\n{}", line.repeat(MAX_BYTES / line.len() + 1));
+        assert!(over.len() > MAX_BYTES);
+        assert!(
+            parse(&over)
+                .unwrap_err()
+                .to_string()
+                .contains("exceeds 1 MiB")
+        );
+        assert!(from_slice::<Value>(over.as_bytes()).is_err());
+        let big_scalar = format!("k: {}\n", "a".repeat(5 * 1024 * 1024));
+        assert!(
+            parse(&big_scalar)
+                .unwrap_err()
+                .to_string()
+                .contains("exceeds 1 MiB")
+        );
     }
 
     #[test]

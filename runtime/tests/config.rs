@@ -197,7 +197,7 @@ fn null_spellings_follow_the_field_type_and_collections_reject_explicit_null() {
         let d = parse(&format!("version: 2\nremote: {value}\ntarget: {value}\n")).unwrap();
         assert!(d.remote.is_none() && d.target.is_none(), "{value:?}");
     }
-    // Compatibility change: an explicit null no longer stands in for an empty collection.
+    // As with the previous parser, an explicit null does not stand in for an empty collection.
     for bad in [
         "version: 2\ntags: ~\n",
         "version: 2\nvalidation: ~\n",

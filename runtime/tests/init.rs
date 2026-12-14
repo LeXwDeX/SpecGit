@@ -2279,6 +2279,19 @@ fn init_keeps_journaled_declaration_bytes_and_rewrites_unrecorded_or_changed_one
         assert_eq!(r["exit"], 0, "{command:?}: {r}");
         assert_eq!(fs::read(&path).unwrap(), legacy, "{command:?}");
     }
+    // Removal still proves ownership of the kept bytes from the journal.
+    let preview = f.run(&["remove"]);
+    let kept = preview["evidence"]["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["path"].as_str().unwrap().ends_with(".specgit.yaml"))
+        .unwrap();
+    assert_eq!(
+        kept["ownership"], "committed_init_or_migrate_journal",
+        "{preview}"
+    );
+    assert_eq!(kept["state"], "removed", "{preview}");
     // A real content change is written in the current format.
     let r = f.run(&["init", "--language", "en"]);
     assert_eq!(r["exit"], 0, "{r}");

@@ -236,7 +236,7 @@ impl Declaration {
         struct VersionOnly {
             version: u8,
         }
-        // IgnoredAny skips unknown YAML events without expanding alias graphs.
+        // Unknown fields are skipped; alias replay stays within the yaml module's limits.
         let version: VersionOnly = crate::yaml::from_slice(bytes).map_err(|_| invalid())?;
         if version.version == 1 {
             return Err(Diagnostic::new(
