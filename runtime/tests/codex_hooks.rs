@@ -94,7 +94,18 @@ fn run_command(mut command: Command, name: &str, bytes: &[u8]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(bytes).unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // Legacy callbacks return without reading stdin, so the child can exit
+    // before this write. Only that broken pipe, and only for those events, is
+    // expected; events that consume input must still accept the whole payload.
+    if let Err(error) = stdin.write_all(bytes) {
+        assert!(
+            matches!(name, "PostToolUse" | "Stop"),
+            "{name} rejected its input: {error}"
+        );
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
+    }
+    drop(stdin);
     child.wait_with_output().unwrap()
 }
 fn payload(f: &delivery::Fixture, name: &str) -> Value {
