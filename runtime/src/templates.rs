@@ -63,10 +63,19 @@ pub fn resolve_input(cwd: &Path, path: &Path) -> std::path::PathBuf {
     resolved
 }
 pub fn read_text(path: &Path) -> Result<String, Diagnostic> {
-    safe_path(path)?;
+    // Selected input files own no transaction, so point the remedy at the path.
+    safe_path(path).map_err(|mut diagnostic| {
+        diagnostic.remedy = "Select an existing regular file whose path has no symbolic link and no `..` after a symbolic link, a regular file or a missing directory.".into();
+        diagnostic
+    })?;
     let mut bytes = vec![];
     crate::assets::open_regular(path)
-        .map_err(|_| invalid("Selected template/body file is unavailable."))?
+        .map_err(|_| {
+            invalid(&format!(
+                "Selected template/body file {:?} is unavailable.",
+                path
+            ))
+        })?
         .take(MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| invalid("Cannot read selected template/body file."))?;
@@ -362,6 +371,22 @@ mod resolve_input_tests {
             assert_eq!(resolved, cwd.join(spelled), "{spelled}");
             assert!(crate::assets::safe_path(&resolved).is_err(), "{spelled}");
         }
+    }
+
+    #[test]
+    fn rejected_or_missing_input_files_are_named_with_an_input_remedy() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path().canonicalize().unwrap();
+        let unsafe_input = resolve_input(&cwd, Path::new("missing/../input.yaml"));
+        let rejected = super::read_text(&unsafe_input).unwrap_err();
+        assert_eq!(rejected.code, crate::diagnostic::Code::UnsafePath);
+        assert!(rejected.remedy.contains("symbolic link"), "{rejected:?}");
+        let absent = resolve_input(&cwd, Path::new("absent.yaml"));
+        let missing = super::read_text(&absent).unwrap_err();
+        assert!(
+            missing.message.contains(&format!("{absent:?}")),
+            "{missing:?}"
+        );
     }
 
     #[cfg(unix)]
