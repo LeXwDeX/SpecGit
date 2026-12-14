@@ -6,6 +6,8 @@ and [release procedure](runtime/distribution/README.md).
 
 # Unreleased
 
+- Resolve a relative `--config-file` (`init`, `migrate`) and `--body-file` (`issue`, `pr`) against the invocation directory, dropping `.` and folding `..` lexically. Before, `specgit init --config-file .specgit.yaml` failed with an `unsafe_path` diagnostic that did not name the path, while the same command with an absolute path succeeded ([#954](https://github.com/LeXwDeX/SpecGit/issues/954)). The `unsafe_path` diagnostic for a non-absolute or traversing asset path now includes the rejected path.
+
 # 2.25.0
 
 - Replace the YAML library. `serde_yaml_ng` and its `unsafe-libyaml` dependency (RUSTSEC-2024-0449, unmaintained, no fix available) are removed in favor of `serde-saphyr`, so `cargo audit` no longer reports that warning and `unsafe-libyaml` is not in the dependency tree. The library reads untrusted input: `.specgit.yaml`, issue template front matter and remote CI configuration. All parsing and serialization now go through one small pure module, `yaml`, whose options are set explicitly instead of relying on library defaults: booleans are strict (`yes`, `no`, `on` and `off` are still not booleans), duplicate keys are errors, `<<` is an ordinary key, and null spellings such as `~` read into text fields as that text. Untyped values use `serde_json::Value`. No command, JSON output or schema changes.

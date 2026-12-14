@@ -24,6 +24,11 @@ pub(super) async fn prepare_and_run(
     cwd: &Path,
     language: &mut Language,
 ) -> Result<(Report, Option<ForgeRead>), Diagnostic> {
+    let mut options = options;
+    options.config_file = options
+        .config_file
+        .take()
+        .map(|path| crate::templates::resolve_input(cwd, &path));
     let paths = Paths::load(&options, &process, cwd).await?;
     if let Some(id) = &options.rollback {
         return paths

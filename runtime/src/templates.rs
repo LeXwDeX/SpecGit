@@ -23,6 +23,33 @@ pub struct Candidate {
 fn invalid(message: &str) -> Diagnostic {
     Diagnostic::input(message)
 }
+/// Resolve a user-supplied input file against the invocation directory.
+///
+/// Relative paths are anchored at `cwd`; `.` components are dropped and `..`
+/// components are folded lexically, so `./x` and `../x` name the same file the
+/// user typed. Symbolic-link boundaries are still rejected by `safe_path` when
+/// the file is read.
+pub fn resolve_input(cwd: &Path, path: &Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut resolved = std::path::PathBuf::new();
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    };
+    for part in joined.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !resolved.pop() {
+                    resolved.push(part.as_os_str());
+                }
+            }
+            other => resolved.push(other.as_os_str()),
+        }
+    }
+    resolved
+}
 pub fn read_text(path: &Path) -> Result<String, Diagnostic> {
     safe_path(path)?;
     let mut bytes = vec![];

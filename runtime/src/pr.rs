@@ -185,7 +185,7 @@ async fn execute(
     }
     o.body_file = o
         .body_file
-        .map(|p| if p.is_absolute() { p } else { cwd.join(p) });
+        .map(|p| crate::templates::resolve_input(cwd, &p));
     if o.request == Some(0) {
         return Err(Diagnostic::input("Request IDs must be positive."));
     }
