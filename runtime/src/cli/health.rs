@@ -368,7 +368,15 @@ pub(super) async fn inspect(process: &Process, cwd: &Path, source: &Path) -> Ins
                     Ok(true) => result
                         .checks
                         .push(Check::fact("guard", "not_selected", Value::Null)),
-                    Ok(false) => result.checks.push(Check::fact("guard", "not_installed", json!({"remedy":"Commits are not bound to Issues. Preview specgit setup --hook-purpose guard --dry-run, then apply it under existing authorization."}))),
+                    // Only a recorded guard selection can be lost; a project that
+                    // never selected the optional guard has nothing to repair.
+                    Ok(false) => match specgit::guard::setup_wants_guard(&private, &root) {
+                        Ok(true) => result.checks.push(Check::fact("guard", "not_installed", json!({"remedy":"Commits are not bound to Issues. Preview specgit setup --hook-purpose guard --dry-run, then apply it under existing authorization."}))),
+                        Ok(false) => result
+                            .checks
+                            .push(Check::fact("guard", "not_selected", Value::Null)),
+                        Err(diagnostic) => result.checks.push(Check::failed("guard", diagnostic)),
+                    },
                     Err(diagnostic) => result.checks.push(Check::failed("guard", diagnostic)),
                 }
             }
@@ -412,7 +420,7 @@ pub(super) fn guidance(checks: &[Check], root: &Path, source: &Path) -> Value {
                     (_, _, true) => "Recorded project assets differ from the current templates.",
                     ("initialization", "needs_initialization", _) => "The project declaration exists, but this worktree has no initialization markers.",
                     ("declaration", "needs_initialization", _) => "No project declaration or initialization state was found.",
-                    ("guard", "not_installed", _) => "The native Git guard is not installed, so commits can bypass Issue binding.",
+                    ("guard", "not_installed", _) => "The native Git guard was selected but is not installed, so commits can bypass Issue binding.",
                     _ => "This project check needs attention before initialization.",
                 }
             });

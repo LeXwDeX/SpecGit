@@ -3298,7 +3298,9 @@ fn init_leaves_the_git_guard_optional_and_setup_opts_in_to_bind_commits() {
     for stage in ["pre-commit", "pre-push"] {
         assert!(!hooks.join(stage).exists(), "init must not write {stage}");
     }
-    assert_eq!(guard_check(&f)["status"], "not_installed");
+    let unselected = guard_check(&f);
+    assert_eq!(unselected["status"], "not_selected", "{unselected}");
+    assert_eq!(unselected["severity"], "info");
 
     // The explicit opt-in pins the running CLI, never whatever `specgit` is on PATH.
     // Hooks spell Windows paths for Git Bash: no verbatim prefix, forward slashes.
@@ -3350,7 +3352,7 @@ fn init_leaves_the_git_guard_optional_and_setup_opts_in_to_bind_commits() {
 }
 
 #[test]
-fn recorded_projects_keep_an_explicit_guard_removal_and_doctor_reports_it() {
+fn recorded_projects_keep_an_explicit_guard_removal_and_doctor_treats_it_as_unselected() {
     let f = Fixture::new();
     assert_eq!(f.run(&["init", "--provider", "github"])["exit"], 0);
     let enabled = f.run_raw(&["setup", "--hook-purpose", "guard"]);
@@ -3368,6 +3370,63 @@ fn recorded_projects_keep_an_explicit_guard_removal_and_doctor_reports_it() {
     assert_eq!(refreshed["exit"], 0, "{refreshed}");
     assert!(unguarded("pre-commit") && unguarded("pre-push"));
 
+    // An explicit removal is a choice not to use the guard, so doctor does not
+    // ask the Agent to bring it back.
+    let health = f.run_raw(&["doctor", "--offline"]);
+    assert_report_matches_schema(&health);
+    let checks = health["evidence"]["health"]["checks"].as_array().unwrap();
+    let guard = checks.iter().find(|check| check["id"] == "guard").unwrap();
+    assert_eq!(guard["status"], "not_selected", "{health}");
+    assert_eq!(guard["severity"], "info");
+    let tasks = health["evidence"]["agent_guidance"]["tasks"]
+        .as_array()
+        .unwrap();
+    assert!(
+        tasks.iter().all(|task| task["check"] != "guard"),
+        "{health}"
+    );
+}
+
+#[test]
+fn doctor_does_not_nudge_a_project_that_never_selected_the_guard() {
+    let f = Fixture::new();
+    assert_eq!(f.run(&["init", "--provider", "github"])["exit"], 0);
+    let health = f.run_raw(&["doctor", "--offline"]);
+    assert_report_matches_schema(&health);
+    let checks = health["evidence"]["health"]["checks"].as_array().unwrap();
+    let guard = checks.iter().find(|check| check["id"] == "guard").unwrap();
+    assert_eq!(guard["status"], "not_selected", "{health}");
+    assert_eq!(guard["severity"], "info");
+    assert_ne!(
+        health["evidence"]["health"]["status"], "attention",
+        "{health}"
+    );
+    let tasks = health["evidence"]["agent_guidance"]["tasks"]
+        .as_array()
+        .unwrap();
+    assert!(
+        tasks.iter().all(|task| task["check"] != "guard"),
+        "{health}"
+    );
+}
+
+#[test]
+fn doctor_reports_a_selected_guard_that_is_no_longer_installed() {
+    let f = Fixture::new();
+    assert_eq!(f.run(&["init", "--provider", "github"])["exit"], 0);
+    let enabled = f.run_raw(&["setup", "--hook-purpose", "guard"]);
+    assert_eq!(enabled["exit"], 0, "{enabled}");
+    assert_eq!(guard_check(&f)["status"], "current");
+    for stage in ["pre-commit", "pre-push"] {
+        fs::remove_file(f.root.join(".git/hooks").join(stage)).unwrap();
+    }
+    // The ownership receipt still records the deleted hooks, so doctor fails
+    // closed instead of treating the selected guard as simply unselected.
+    let broken = guard_check(&f);
+    assert_eq!(broken["status"], "unknown", "{broken}");
+
+    // With the ownership receipt lost too, only the recorded selection remains.
+    fs::remove_file(f.root.join(".git/specgit-v2/setup-guard-hooks.json")).unwrap();
     let health = f.run_raw(&["doctor", "--offline"]);
     assert_report_matches_schema(&health);
     assert_eq!(
@@ -3433,7 +3492,7 @@ fn init_leaves_external_or_tracked_hook_directories_untouched() {
         assert!(!f.root.join(".git/hooks/pre-commit").exists());
         assert_eq!(
             guard_check(&f)["status"],
-            "not_installed",
+            "not_selected",
             "tracked={tracked}"
         );
     }

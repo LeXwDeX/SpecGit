@@ -1634,7 +1634,8 @@ fn new_generation() -> Result<String, Diagnostic> {
         .map_err(|_| Diagnostic::input("Cannot create a native guard ownership generation."))?;
     Ok(crate::assets::hash(&bytes))
 }
-fn setup_wants_guard(private: &Path, root: &Path) -> Result<bool, Diagnostic> {
+/// Whether the recorded setup selection includes the guard purpose.
+pub fn setup_wants_guard(private: &Path, root: &Path) -> Result<bool, Diagnostic> {
     let snapshot = Snapshot::read(&private.join("agent-assets/ownership.json"))?;
     crate::config::worktree::setup_guard_demand(snapshot.bytes.as_deref(), root)
 }

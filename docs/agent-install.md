@@ -153,8 +153,10 @@ worktree (such as Husky's `.husky/_`) or its common Git directory; an external
 `core.hooksPath` is not supported and is rejected before any hook is written, and
 an existing hook that cannot be safely wrapped fails closed with no files written.
 An existing installation keeps its recorded choices. `doctor` reports guard
-`not_installed` (health `attention`) on any initialized project whose effective
-hooks lack the guard, including one that never added it.
+`not_selected` (informational, no guidance task) for a project that never selected
+the guard, and does not ask an Agent to install it; it reports `not_installed`
+(health `attention`) only when setup recorded the guard but the effective hooks
+no longer have it.
 
 Include `--remote`, `--target`, `--language` or `--api-host` only when selected or
 needed by the actual repository and supported by the installed schema. Existing
