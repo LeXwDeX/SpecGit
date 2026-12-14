@@ -23,9 +23,14 @@ fn options() -> serde_saphyr::Options {
     o.null_as_string = true;
     o.emit_comments = false;
     o.with_snippet = false;
+    // `.inf`, `.nan` and overflowing literals such as `1e9999` in skipped or
+    // untyped values are read as text instead of failing the whole file.
+    o.non_finite_float_policy = serde_saphyr::options::NonFiniteFloatPolicy::AsString;
     // Alias cost is bounded by total replay. Counts that only grow with input
     // size sit above what 1 MiB plus that replay can produce, so the input cap
     // and replay limits bind before they reject a large ordinary CI file.
+    // Recorded anchor events stay fixed: nested anchors copy each event once
+    // per open anchor, so that count bounds anchor memory.
     o.alias_limits.max_total_replayed_events = MAX_REPLAYED_EVENTS;
     o.alias_limits.max_replay_stack_depth = 16;
     o.alias_limits.max_alias_expansions_per_anchor = MAX_REPLAYED_EVENTS;
@@ -34,7 +39,7 @@ fn options() -> serde_saphyr::Options {
     b.max_events = 2 * MAX_BYTES;
     b.max_nodes = 2 * MAX_BYTES;
     b.max_aliases = MAX_REPLAYED_EVENTS;
-    b.max_anchors = 1_000;
+    b.max_anchors = MAX_BYTES;
     b.max_recorded_anchor_events = 100_000;
     b.max_recorded_anchor_bytes = 4 * MAX_BYTES;
     b.max_depth = 32;
@@ -214,6 +219,40 @@ mod tests {
         }
         assert!(parse(&text).is_ok());
         assert!(from_str::<IgnoredAny>(&text).is_ok());
+    }
+
+    #[test]
+    fn more_than_a_thousand_hidden_templates_are_accepted() {
+        let mut text = String::new();
+        for i in 0..1200 {
+            text.push_str(&format!(
+                ".t{i}: &t{i}\n  image: rust\njob{i}:\n  <<: *t{i}\n  script: [make]\n"
+            ));
+        }
+        assert!(parse(&text).is_ok());
+        assert!(from_str::<IgnoredAny>(&text).is_ok());
+    }
+
+    #[test]
+    fn non_finite_floats_in_skipped_and_untyped_values_are_accepted() {
+        #[derive(Deserialize)]
+        struct VersionOnly {
+            version: u8,
+        }
+        for value in [".inf", "-.inf", ".nan", "1e9999"] {
+            let text = format!("version: 2\nother: {{color: {value}}}\n");
+            assert_eq!(
+                from_str::<VersionOnly>(&text).unwrap().version,
+                2,
+                "{value}"
+            );
+            assert!(from_str::<IgnoredAny>(&text).is_ok(), "{value}");
+            assert!(
+                parse(&text).unwrap()["other"]["color"].is_string(),
+                "{value}"
+            );
+        }
+        assert_eq!(from_str::<String>("1e9999").unwrap(), "1e9999");
     }
 
     #[test]
