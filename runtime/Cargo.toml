@@ -1,6 +1,6 @@
 [package]
 name = "specgit-runtime"
-version = "2.24.1"
+version = "2.25.0"
 edition = "2024"
 rust-version = "1.97"
 publish = false
@@ -23,7 +23,7 @@ tokio-util = { version = "0.7", features = ["rt"] }
 sha2 = "0.11"
 url = "2"
 tempfile = "3"
-serde_yaml_ng = "0.10"
+serde-saphyr = "3.1"
 regex = "1"
 base64 = "0.23.1"
 getrandom = "0.4.3"

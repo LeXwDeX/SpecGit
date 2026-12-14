@@ -8,7 +8,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
-pub const MAX_BYTES: usize = 1024 * 1024;
+pub const MAX_BYTES: usize = crate::yaml::MAX_BYTES;
+
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Language {
@@ -24,7 +25,7 @@ pub enum Labels {
     Kind,
     Project,
 }
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Validation {
     #[serde(default)]
@@ -48,14 +49,14 @@ pub const INIT_CHECK_IDS: &[&str] = &[
     "auto_merge.setting",
 ];
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct InitPolicy {
     /// A project can strengthen an init diagnostic, but cannot weaken a built-in requirement.
     #[serde(default)]
     pub required_checks: Vec<String>,
 }
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Tag {
     #[serde(deserialize_with = "short_text::<_,64>")]
@@ -65,7 +66,7 @@ pub struct Tag {
     #[serde(default, deserialize_with = "short_text::<_,100>")]
     pub description: String,
 }
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Agent {
     #[serde(default)]
@@ -88,7 +89,7 @@ fn wait_default() -> u64 {
 fn notify_default() -> Vec<Notification> {
     vec![Notification::Attention, Notification::Completed]
 }
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Observation {
     #[serde(default = "poll_default")]
@@ -114,7 +115,7 @@ pub enum Source {
     Repository,
     Inline,
 }
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Template {
     pub source: Source,
@@ -142,7 +143,7 @@ impl Default for Template {
         }
     }
 }
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Templates {
     #[serde(default)]
@@ -150,7 +151,7 @@ pub struct Templates {
     #[serde(default)]
     pub pr: Template,
 }
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Declaration {
     pub version: u8,
@@ -235,8 +236,8 @@ impl Declaration {
         struct VersionOnly {
             version: u8,
         }
-        // IgnoredAny skips unknown YAML events without expanding alias graphs.
-        let version: VersionOnly = serde_yaml_ng::from_slice(bytes).map_err(|_| invalid())?;
+        // Unknown fields are skipped; alias replay stays within the yaml module's limits.
+        let version: VersionOnly = crate::yaml::from_slice(bytes).map_err(|_| invalid())?;
         if version.version == 1 {
             return Err(Diagnostic::new(
                 Code::MigrationRequired,
@@ -245,7 +246,7 @@ impl Declaration {
                 "Keep using the v1 executable or preview specgit migrate --config-file <v2.yaml>; no files were modified.",
             ));
         }
-        let result: Self = serde_yaml_ng::from_slice(bytes).map_err(|error| {
+        let result: Self = crate::yaml::from_slice(bytes).map_err(|error| {
             if error.to_string().contains("unknown field `verification`") {
                 Diagnostic::new(Code::MigrationRequired, "configuration",
                     "The retired verification declaration cannot be used by the lightweight runtime.",
@@ -332,9 +333,21 @@ impl Declaration {
     }
     pub fn bytes(&self) -> Result<Vec<u8>, Diagnostic> {
         self.validate()?;
-        serde_yaml_ng::to_string(self)
+        crate::yaml::to_string(self)
             .map(String::into_bytes)
             .map_err(|_| invalid())
+    }
+    /// Bytes to write over an existing file. A declaration that still parses to
+    /// the same content keeps its original bytes, so a serializer style change
+    /// never shows up as a diff. Callers pass `existing` only for files they own.
+    pub fn bytes_over(&self, existing: Option<&[u8]>) -> Result<Vec<u8>, Diagnostic> {
+        self.validate()?;
+        match existing {
+            Some(bytes) if Self::parse(bytes).is_ok_and(|current| current == *self) => {
+                Ok(bytes.to_vec())
+            }
+            _ => self.bytes(),
+        }
     }
 }
 pub fn valid_branch(s: &str) -> bool {

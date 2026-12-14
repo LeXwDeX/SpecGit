@@ -64,7 +64,7 @@ only on a lower layer. Layer 0 contains pure rules and models.
 | `cli` | 10 | `assets`, `cli_contract`, `config`, `diagnostic`, `forge`, `guard`, `guidance`, `hook`, `init`, `issue`, `migrate`, `pr`, `probe`, `process`, `project`, `remove`, `report`, `selection`, `self_update`, `setup`, `skill`, `watch` |
 | `cli_contract` | 1 | — |
 | `config` | 2 | `assets`, `declaration`, `diagnostic`, `identity`, `input`, `process`, `project`, `project_receipt` |
-| `declaration` | 0 | `diagnostic`, `identity`, `label_rules` |
+| `declaration` | 0 | `diagnostic`, `identity`, `label_rules`, `yaml` |
 | `delivery_context` | 7 | `config`, `diagnostic`, `probe`, `process`, `project`, `spec` |
 | `delivery_model` | 0 | `diagnostic`, `identity` |
 | `diagnostic` | 0 | — |
@@ -81,9 +81,9 @@ only on a lower layer. Layer 0 contains pure rules and models.
 | `issue` | 8 | `assets`, `config`, `delivery_context`, `delivery_model`, `diagnostic`, `identity`, `native_delivery`, `process`, `project`, `report`, `selection`, `spec`, `templates` |
 | `label_rules` | 0 | — |
 | `local_exclude` | 2 | `assets`, `diagnostic`, `process`, `project`, `project_receipt` |
-| `migrate` | 8 | `assets`, `config`, `diagnostic`, `guidance`, `local_exclude`, `migration_assets`, `migration_remote`, `probe`, `process`, `project`, `report`, `templates` |
-| `migration_assets` | 2 | `assets`, `config`, `diagnostic`, `input` |
-| `migration_remote` | 6 | `config`, `diagnostic`, `native_delivery`, `native_file`, `probe`, `project` |
+| `migrate` | 8 | `assets`, `config`, `diagnostic`, `guidance`, `local_exclude`, `migration_assets`, `migration_remote`, `probe`, `process`, `project`, `report`, `templates`, `yaml` |
+| `migration_assets` | 2 | `assets`, `config`, `diagnostic`, `input`, `yaml` |
+| `migration_remote` | 6 | `config`, `diagnostic`, `native_delivery`, `native_file`, `probe`, `project`, `yaml` |
 | `native_checks` | 4 | `delivery_model`, `diagnostic`, `forge_read`, `forge_routes`, `identity` |
 | `native_delivery` | 6 | `declaration`, `delivery_model`, `diagnostic`, `forge`, `forge_read`, `forge_routes`, `identity`, `process` |
 | `native_file` | 4 | `declaration`, `diagnostic`, `forge_read`, `forge_routes`, `identity` |
@@ -103,9 +103,10 @@ only on a lower layer. Layer 0 contains pure rules and models.
 | `skill` | 2 | `assets`, `diagnostic`, `report` |
 | `spec` | 0 | `declaration`, `diagnostic`, `identity`, `label_rules`, `template_rules` |
 | `template_rules` | 0 | `declaration` |
-| `templates` | 2 | `assets`, `declaration`, `diagnostic`, `label_rules`, `template_rules` |
+| `templates` | 2 | `assets`, `declaration`, `diagnostic`, `label_rules`, `template_rules`, `yaml` |
 | `watch` | 8 | `assets`, `config`, `delivery_model`, `diagnostic`, `observation`, `process`, `project`, `report`, `selection`, `watch_store` |
 | `watch_store` | 2 | `assets`, `declaration`, `delivery_model`, `diagnostic`, `identity`, `input`, `observation_model`, `project` |
+| `yaml` | 0 | — |
 <!-- runtime-components:end -->
 
 The diagram shows selected edges from the table. Every arrow means “depends on”
@@ -212,6 +213,11 @@ flowchart TD
   migration_remote --> native_file
   migrate --> migration_remote
   migrate --> migration_assets
+  migrate --> yaml
+  migration_assets --> yaml
+  migration_remote --> yaml
+  templates --> yaml
+  declaration --> yaml
   remove --> setup
   templates --> assets
 
@@ -230,6 +236,7 @@ flowchart TD
     spec
     delivery_model
     observation_model
+    yaml
   end
 ```
 

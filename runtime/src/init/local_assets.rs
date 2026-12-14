@@ -147,7 +147,26 @@ pub(super) async fn apply(
         exclude_parent,
     } = paths;
     let mut declaration_change = declaration_change;
-    declaration_change.after = Some(declaration.bytes()?);
+    // Only bytes an earlier init journaled are kept: removal proves ownership
+    // from that journal, so a hand-written file is still rewritten and recorded.
+    // An unreadable journal proves nothing and falls back to the rewrite.
+    let journaled = AssetStore::owned_at(
+        &private_root.join("assets"),
+        &declaration_change.path,
+        &declaration_change.before,
+    )
+    .ok()
+    .flatten()
+    .is_some();
+    declaration_change.after = Some(
+        declaration.bytes_over(
+            declaration_change
+                .before
+                .bytes
+                .as_deref()
+                .filter(|_| journaled),
+        )?,
+    );
     let mut changes = vec![declaration_change];
     let crate::setup::project::Initialization {
         changes: integration,

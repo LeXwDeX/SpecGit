@@ -36,6 +36,7 @@ mod template_rules;
 pub mod templates;
 pub mod watch;
 pub mod watch_store;
+mod yaml;
 
 pub mod delivery_model;
 pub mod forge;

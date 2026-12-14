@@ -213,7 +213,7 @@ async fn execute(options: Options, process: Process, cwd: &Path) -> Result<Repor
     let mut inventory = Inventory::read(&root, &hook)?;
     let legacy = config::snapshot(&root)?;
     let old: Legacy = if let Some(bytes) = legacy.bytes.as_deref() {
-        serde_yaml_ng::from_slice(bytes).map_err(|_| {
+        crate::yaml::from_slice(bytes).map_err(|_| {
             failure(
                 "The v1 declaration is unreadable; preserve it and inspect with its existing CLI.",
             )
@@ -225,7 +225,7 @@ async fn execute(options: Options, process: Process, cwd: &Path) -> Result<Repor
         }
         let policy = crate::assets::Snapshot::read(&root.join("spec_git/policy.yaml"))?;
         if !policy.bytes.as_deref().is_some_and(|bytes| {
-            serde_yaml_ng::from_slice::<Version>(bytes).is_ok_and(|v| v.version == 1)
+            crate::yaml::from_slice::<Version>(bytes).is_ok_and(|v| v.version == 1)
         }) {
             return Err(failure("There is no v1 declaration or policy to migrate."));
         }

@@ -1,0 +1,21 @@
+.test-template: &test-template
+  stage: test
+  retry:
+    max: 2
+    when: [runner_system_failure, stuck_or_timeout_failure]
+
+unit:
+  <<: *test-template
+  script:
+    - cargo test --workspace
+  coverage: '/^\d+\.\d+% coverage/'
+
+integration:
+  <<: *test-template
+  needs: [unit]
+  parallel:
+    matrix:
+      - DB: [postgres, mysql]
+  script:
+    - !reference [unit, script]
+    - ./run-integration.sh "$DB"

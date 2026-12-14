@@ -2231,6 +2231,83 @@ fn receiptless_worktree_refreshes_unmodified_earlier_release_guidance_only() {
     assert_eq!(fs::read_to_string(&agents).unwrap(), edited);
 }
 
+/// Make the init journal prove `bytes` as the declaration init wrote, the way an
+/// earlier release's journal proves the bytes its serializer produced.
+fn journal_declaration_bytes(root: &std::path::Path, bytes: &[u8]) {
+    let transactions = root.join(".git/specgit-v2/assets/transactions");
+    let mut patched = 0;
+    for entry in fs::read_dir(transactions).unwrap() {
+        let journal = entry.unwrap().path().join("journal.json");
+        let mut value: Value = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+        for item in value["entries"].as_array_mut().unwrap() {
+            if item["path"].as_str().unwrap().ends_with(".specgit.yaml") {
+                item["after"] = json!(specgit::assets::hash(bytes));
+                patched += 1;
+            }
+        }
+        fs::write(&journal, serde_json::to_vec(&value).unwrap()).unwrap();
+    }
+    assert_eq!(patched, 1);
+}
+
+#[test]
+fn init_keeps_journaled_declaration_bytes_and_rewrites_unrecorded_or_changed_ones() {
+    let f = Fixture::new();
+    let path = f.root.join(".specgit.yaml");
+    // Style the previous YAML library produced and users edit by hand: single
+    // quotes, unquoted `off`, flow maps and a comment that a rewrite would drop.
+    let legacy: &[u8] = b"# team note\nversion: 2\nremote: origin\nprovider: github\nlanguage: 'zh'\nvalidation: {titles: true, labels: off}\ntags:\n- {name: area, color: '336699', description: 'off'}\nagent: {native_auto_merge: false}\n";
+    fs::write(&path, legacy).unwrap();
+    // A hand-written file no init journal vouches for is rewritten, as before,
+    // so that removal can later prove ownership of it.
+    let r = f.run(&["init"]);
+    assert_eq!(r["exit"], 0, "{r}");
+    let canonical = fs::read(&path).unwrap();
+    assert_ne!(canonical, legacy);
+    let expected = specgit::config::Declaration::parse(legacy).unwrap();
+    assert_eq!(
+        specgit::config::Declaration::parse(&canonical).unwrap(),
+        expected
+    );
+
+    // A file an earlier release wrote (its journal records those bytes) keeps
+    // them while the declaration is unchanged, whatever the quoting style.
+    fs::write(&path, legacy).unwrap();
+    journal_declaration_bytes(&f.root, legacy);
+    for command in [vec!["init"], vec!["init"], vec!["status"]] {
+        let r = f.run(&command);
+        assert_eq!(r["exit"], 0, "{command:?}: {r}");
+        assert_eq!(fs::read(&path).unwrap(), legacy, "{command:?}");
+    }
+    // Removal still proves ownership of the kept bytes from the journal.
+    let preview = f.run(&["remove"]);
+    let kept = preview["evidence"]["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["path"].as_str().unwrap().ends_with(".specgit.yaml"))
+        .unwrap();
+    assert_eq!(
+        kept["ownership"], "committed_init_or_migrate_journal",
+        "{preview}"
+    );
+    assert_eq!(kept["state"], "removed", "{preview}");
+    // A real content change is written in the current format.
+    let r = f.run(&["init", "--language", "en"]);
+    assert_eq!(r["exit"], 0, "{r}");
+    let rewritten = fs::read(&path).unwrap();
+    assert_ne!(rewritten, legacy);
+    let mut changed = expected;
+    changed.language = specgit::config::Language::En;
+    assert_eq!(
+        specgit::config::Declaration::parse(&rewritten).unwrap(),
+        changed
+    );
+    let again = f.run(&["init"]);
+    assert_eq!(again["exit"], 0, "{again}");
+    assert_eq!(fs::read(&path).unwrap(), rewritten);
+}
+
 #[test]
 fn missing_declaration_uses_the_supplied_config_file_as_previous_declaration() {
     let f = Fixture::new();
