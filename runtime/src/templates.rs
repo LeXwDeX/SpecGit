@@ -27,8 +27,10 @@ fn invalid(message: &str) -> Diagnostic {
 ///
 /// Relative paths are anchored at `cwd`; `.` components are dropped and `..`
 /// components are folded lexically, so `./x` and `../x` name the same file the
-/// user typed. Symbolic-link boundaries are still rejected by `safe_path` when
-/// the file is read.
+/// user typed. A `..` is folded only when the component it removes is not a
+/// symbolic link; otherwise the path is returned unfolded so `safe_path`
+/// rejects it instead of reading a different file than the operating system
+/// would. `..` at the filesystem root stays at the root.
 pub fn resolve_input(cwd: &Path, path: &Path) -> std::path::PathBuf {
     use std::path::Component;
     let mut resolved = std::path::PathBuf::new();
@@ -41,8 +43,15 @@ pub fn resolve_input(cwd: &Path, path: &Path) -> std::path::PathBuf {
         match part {
             Component::CurDir => {}
             Component::ParentDir => {
-                if !resolved.pop() {
-                    resolved.push(part.as_os_str());
+                if std::fs::symlink_metadata(&resolved).is_ok_and(|m| m.file_type().is_symlink()) {
+                    return joined;
+                }
+                match resolved.components().next_back() {
+                    Some(Component::Normal(_)) => {
+                        resolved.pop();
+                    }
+                    Some(Component::RootDir) => {}
+                    _ => resolved.push(part.as_os_str()),
                 }
             }
             other => resolved.push(other.as_os_str()),
@@ -314,4 +323,55 @@ pub fn reject_quick_actions(body: &str) -> Result<(), Diagnostic> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod resolve_input_tests {
+    use super::resolve_input;
+    use std::path::Path;
+
+    #[test]
+    fn relative_inputs_fold_against_the_working_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path().canonicalize().unwrap().join("project");
+        std::fs::create_dir(&cwd).unwrap();
+        let parent = cwd.parent().unwrap();
+        for (spelled, expected) in [
+            (".specgit.yaml", cwd.join(".specgit.yaml")),
+            ("./.specgit.yaml", cwd.join(".specgit.yaml")),
+            ("../sibling.yaml", parent.join("sibling.yaml")),
+        ] {
+            assert_eq!(
+                resolve_input(&cwd, Path::new(spelled)),
+                expected,
+                "{spelled}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_at_root_stays_at_root() {
+        for spelled in ["/../x", "/../../x", "/../../../x"] {
+            assert_eq!(
+                resolve_input(Path::new("/"), Path::new(spelled)),
+                Path::new("/x"),
+                "{spelled}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_of_a_symbolic_link_is_not_folded() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path().canonicalize().unwrap().join("project");
+        let outside = temp.path().canonicalize().unwrap().join("outside/dir");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, cwd.join("link")).unwrap();
+        let resolved = resolve_input(&cwd, Path::new("link/../x"));
+        assert_eq!(resolved, cwd.join("link/../x"));
+        assert!(crate::assets::safe_path(&resolved).is_err());
+    }
 }
