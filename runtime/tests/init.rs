@@ -2333,6 +2333,23 @@ fn missing_declaration_uses_the_supplied_config_file_as_previous_declaration() {
 }
 
 #[test]
+fn relative_config_file_resolves_against_the_working_directory() {
+    // Regression for #954: an existing integration plus a relative --config-file
+    // used to fail with an unpathed unsafe_path diagnostic.
+    let f = Fixture::new();
+    let r = f.run(&["init", "--provider", "github", "--language", "zh"]);
+    assert_eq!(r["exit"], 0, "{r}");
+    let declaration = fs::read(f.root.join(".specgit.yaml")).unwrap();
+    fs::write(f.root.parent().unwrap().join("sibling.yaml"), &declaration).unwrap();
+    for spelled in [".specgit.yaml", "./.specgit.yaml", "../sibling.yaml"] {
+        let r = f.run_raw(&["init", "--config-file", spelled, "--dry-run"]);
+        assert_eq!(r["exit"], 0, "{spelled}: {r}");
+        assert!(r["diagnostics"].as_array().unwrap().is_empty(), "{r}");
+    }
+    assert_eq!(fs::read(f.root.join(".specgit.yaml")).unwrap(), declaration);
+}
+
+#[test]
 fn unknown_capabilities_require_choice_and_inspection_has_no_local_writes() {
     for provider in ["github", "gitlab"] {
         let f = Fixture::new();

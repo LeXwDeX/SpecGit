@@ -498,6 +498,22 @@ fn normal_migration_still_requires_the_selected_forge_cli() {
 }
 
 #[test]
+fn relative_config_file_resolves_against_the_working_directory() {
+    // Regression for #954: migrate shares init's relative --config-file resolution.
+    let (f, config) = fixture("github");
+    let absolute = preview(&f, &config, &["--retire-only"]);
+    assert_eq!(absolute["exit"], 0, "{absolute}");
+    for spelled in ["../next.yaml", "./../next.yaml"] {
+        let relative = f.run(&["migrate", "--config-file", spelled, "--retire-only"]);
+        assert_eq!(relative["exit"], 0, "{spelled}: {relative}");
+        assert_eq!(
+            relative["evidence"]["preview_sha256"], absolute["evidence"]["preview_sha256"],
+            "{spelled}: {relative}"
+        );
+    }
+}
+
+#[test]
 fn retire_only_changed_inventory_invalidates_the_preview_digest() {
     let (f, config) = fixture("github");
     let p = preview(&f, &config, &["--retire-only"]);

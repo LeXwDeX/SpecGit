@@ -209,7 +209,9 @@ async fn execute(options: Options, process: Process, cwd: &Path) -> Result<Repor
         ));
     }
     let selected = options.config_file.as_ref().ok_or_else(|| Diagnostic::input("Migration requires --config-file with a complete v2 declaration; no legacy flags are reinterpreted."))?;
-    let declaration = Declaration::parse(templates::read_text(selected)?.as_bytes())?;
+    let declaration = Declaration::parse(
+        templates::read_text(&templates::resolve_input(cwd, selected))?.as_bytes(),
+    )?;
     let mut inventory = Inventory::read(&root, &hook)?;
     let legacy = config::snapshot(&root)?;
     let old: Legacy = if let Some(bytes) = legacy.bytes.as_deref() {

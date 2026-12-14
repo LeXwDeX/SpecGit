@@ -15,7 +15,7 @@ pub(super) struct Prepared {
 pub(super) fn normalize(options: &mut Options, cwd: &Path) -> Result<(), Diagnostic> {
     options.body_file = std::mem::take(&mut options.body_file)
         .into_iter()
-        .map(|p| if p.is_absolute() { p } else { cwd.join(p) })
+        .map(|p| crate::templates::resolve_input(cwd, &p))
         .collect();
     if options.specs.len() > 100 {
         return Err(Diagnostic::input("Select at most 100 specs."));

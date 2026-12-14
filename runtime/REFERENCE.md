@@ -139,7 +139,11 @@ a reservation or authorization, so real application rechecks current state.
 ## Commands
 
 Run `specgit <command> --help` for complete argument combinations. All ordinary
-commands use the global input/output contract above.
+commands use the global input/output contract above. A relative `--config-file`
+or `--body-file` is resolved against the working directory (`--cwd`, or the
+invocation directory); `.` is dropped and `..` is folded lexically, except that a
+`..` stepping back out of a symbolic link, a regular file or a missing directory
+is not folded and the path is rejected as `unsafe_path`.
 
 | Command | Purpose and options |
 | --- | --- |

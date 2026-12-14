@@ -92,7 +92,10 @@ pub fn safe_path(path: &Path) -> Result<(), Diagnostic> {
     {
         return Err(error(
             Code::UnsafePath,
-            "Asset paths must be absolute without traversal.",
+            &format!(
+                "Asset paths must be absolute without traversal; rejected {:?}.",
+                path
+            ),
         ));
     }
     let mut prefix = PathBuf::new();
@@ -2473,5 +2476,19 @@ mod rollback_terminal_tests {
         assert!(store.rollback_paths(&id).unwrap().is_empty());
         assert!(store.rollback_content(&id, &path).unwrap().is_none());
         assert_eq!(std::fs::read(&path).unwrap(), b"owned");
+    }
+}
+
+#[cfg(test)]
+mod safe_path_diagnostic_tests {
+    use super::*;
+
+    #[test]
+    fn rejected_relative_and_traversal_paths_are_named() {
+        for rejected in [".specgit.yaml", "/tmp/project/../escape"] {
+            let diagnostic = safe_path(Path::new(rejected)).unwrap_err();
+            assert_eq!(diagnostic.code, Code::UnsafePath);
+            assert!(diagnostic.message.contains(rejected), "{diagnostic:?}");
+        }
     }
 }

@@ -23,11 +23,59 @@ pub struct Candidate {
 fn invalid(message: &str) -> Diagnostic {
     Diagnostic::input(message)
 }
+/// Resolve a user-supplied input file against the invocation directory.
+///
+/// Relative paths are anchored at `cwd`; `.` components are dropped and `..`
+/// components are folded lexically, so `./x` and `../x` name the same file the
+/// user typed. A `..` is folded only when the component it removes is an
+/// existing directory that is not a symbolic link; otherwise (a symbolic link,
+/// a regular file or a missing component) the path is returned unfolded so
+/// `safe_path` rejects it instead of reading a file the operating system would
+/// not. `..` at the filesystem root stays at the root.
+pub fn resolve_input(cwd: &Path, path: &Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut resolved = std::path::PathBuf::new();
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    };
+    for part in joined.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                match resolved.components().next_back() {
+                    Some(Component::Normal(_)) => {
+                        // `symlink_metadata` does not follow the leaf, so a
+                        // symbolic link is never reported as a directory.
+                        if !std::fs::symlink_metadata(&resolved).is_ok_and(|m| m.is_dir()) {
+                            return joined;
+                        }
+                        resolved.pop();
+                    }
+                    Some(Component::RootDir) => {}
+                    _ => resolved.push(part.as_os_str()),
+                }
+            }
+            other => resolved.push(other.as_os_str()),
+        }
+    }
+    resolved
+}
 pub fn read_text(path: &Path) -> Result<String, Diagnostic> {
-    safe_path(path)?;
+    // Selected input files own no transaction, so point the remedy at the path.
+    safe_path(path).map_err(|mut diagnostic| {
+        diagnostic.remedy = "Select an existing regular file whose path has no symbolic link and no `..` after a symbolic link, a regular file or a missing directory.".into();
+        diagnostic
+    })?;
     let mut bytes = vec![];
     crate::assets::open_regular(path)
-        .map_err(|_| invalid("Selected template/body file is unavailable."))?
+        .map_err(|_| {
+            invalid(&format!(
+                "Selected template/body file {:?} is unavailable.",
+                path
+            ))
+        })?
         .take(MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| invalid("Cannot read selected template/body file."))?;
@@ -287,4 +335,83 @@ pub fn reject_quick_actions(body: &str) -> Result<(), Diagnostic> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod resolve_input_tests {
+    use super::resolve_input;
+    use std::path::Path;
+
+    #[test]
+    fn relative_inputs_fold_against_the_working_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path().canonicalize().unwrap().join("project");
+        std::fs::create_dir(&cwd).unwrap();
+        let parent = cwd.parent().unwrap();
+        for (spelled, expected) in [
+            (".specgit.yaml", cwd.join(".specgit.yaml")),
+            ("./.specgit.yaml", cwd.join(".specgit.yaml")),
+            ("../sibling.yaml", parent.join("sibling.yaml")),
+        ] {
+            assert_eq!(
+                resolve_input(&cwd, Path::new(spelled)),
+                expected,
+                "{spelled}"
+            );
+        }
+    }
+
+    #[test]
+    fn parent_of_a_file_or_missing_component_is_not_folded() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path().canonicalize().unwrap();
+        std::fs::write(cwd.join(".specgit.yaml"), "").unwrap();
+        for spelled in [".specgit.yaml/../other.yaml", "missing/../other.yaml"] {
+            let resolved = resolve_input(&cwd, Path::new(spelled));
+            assert_eq!(resolved, cwd.join(spelled), "{spelled}");
+            assert!(crate::assets::safe_path(&resolved).is_err(), "{spelled}");
+        }
+    }
+
+    #[test]
+    fn rejected_or_missing_input_files_are_named_with_an_input_remedy() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path().canonicalize().unwrap();
+        let unsafe_input = resolve_input(&cwd, Path::new("missing/../input.yaml"));
+        let rejected = super::read_text(&unsafe_input).unwrap_err();
+        assert_eq!(rejected.code, crate::diagnostic::Code::UnsafePath);
+        assert!(rejected.remedy.contains("symbolic link"), "{rejected:?}");
+        let absent = resolve_input(&cwd, Path::new("absent.yaml"));
+        let missing = super::read_text(&absent).unwrap_err();
+        assert!(
+            missing.message.contains(&format!("{absent:?}")),
+            "{missing:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_at_root_stays_at_root() {
+        for spelled in ["/../x", "/../../x", "/../../../x"] {
+            assert_eq!(
+                resolve_input(Path::new("/"), Path::new(spelled)),
+                Path::new("/x"),
+                "{spelled}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_of_a_symbolic_link_is_not_folded() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path().canonicalize().unwrap().join("project");
+        let outside = temp.path().canonicalize().unwrap().join("outside/dir");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, cwd.join("link")).unwrap();
+        let resolved = resolve_input(&cwd, Path::new("link/../x"));
+        assert_eq!(resolved, cwd.join("link/../x"));
+        assert!(crate::assets::safe_path(&resolved).is_err());
+    }
 }
