@@ -330,6 +330,12 @@ pub fn source_in_same_repository_checkout(source: &Path, root: &Path) -> Result<
         }
         let entry = entry.map_err(|_| Diagnostic::input("Git worktree registry is incomplete."))?;
         let gitdir = entry.path().join("gitdir");
+        // An entry without `gitdir` names no checkout: Git ignores it and only
+        // private SpecGit state can remain there, so it cannot hold a runnable
+        // source. A present but unreadable or malformed marker still fails.
+        if !present(&gitdir)? {
+            continue;
+        }
         let marker = metadata_path(&gitdir)?;
         let marker = if marker.is_absolute() {
             marker
@@ -1752,6 +1758,56 @@ mod tests {
         assert_eq!(
             safe_git_path(&root.join("real/../real")).unwrap(),
             root.join("real")
+        );
+    }
+
+    // Regression for #1000: a registry entry that lost its `gitdir` marker names
+    // no checkout and only private SpecGit state can remain there. Discovery used
+    // to fail every consumer with "Git worktree metadata cannot be read.".
+    #[test]
+    fn source_discovery_skips_registry_entries_without_gitdir() {
+        use super::source_in_same_repository_checkout;
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let project = base.join("project");
+        let common = project.join(".git");
+        let registry = common.join("worktrees");
+        fs::create_dir_all(&registry).unwrap();
+        let outside = base.join("shared/specgit");
+        fs::create_dir_all(outside.parent().unwrap()).unwrap();
+        fs::write(&outside, b"").unwrap();
+
+        let orphan = registry.join("gone/specgit-v2");
+        fs::create_dir_all(&orphan).unwrap();
+        fs::write(orphan.join("selection.json"), b"{}\n").unwrap();
+        assert!(!source_in_same_repository_checkout(&outside, &project).unwrap());
+        assert!(
+            orphan.join("selection.json").is_file(),
+            "orphan state is preserved"
+        );
+
+        // A live linked checkout is still found next to the orphan entry.
+        let linked = base.join("linked");
+        let entry = registry.join("linked");
+        fs::create_dir_all(linked.join("bin")).unwrap();
+        fs::create_dir_all(&entry).unwrap();
+        fs::write(
+            entry.join("gitdir"),
+            format!("{}\n", linked.join(".git").display()),
+        )
+        .unwrap();
+        let inside = linked.join("bin/specgit");
+        fs::write(&inside, b"").unwrap();
+        assert!(source_in_same_repository_checkout(&inside, &project).unwrap());
+        assert!(!source_in_same_repository_checkout(&outside, &project).unwrap());
+
+        // A marker that exists but is empty is malformed and still rejected.
+        fs::write(entry.join("gitdir"), b"\n").unwrap();
+        assert!(
+            source_in_same_repository_checkout(&outside, &project)
+                .unwrap_err()
+                .message
+                .contains("worktree metadata")
         );
     }
 

@@ -6,6 +6,8 @@ and [release procedure](runtime/distribution/README.md).
 
 # Unreleased
 
+- Ignore a Git worktree registry entry that has no `gitdir` marker when checking whether the shared CLI lives inside a linked checkout. Such an entry names no checkout and Git itself ignores it; only private SpecGit state can remain there, and it is preserved. Previously every command that validates the shared executable (`init`, `setup`, hook checks) failed with "Git worktree metadata cannot be read." A `gitdir` marker that exists but is empty or unreadable is still rejected
+
 # 2.25.1
 
 - Resolve a relative `--config-file` (`init`, `migrate`) and `--body-file` (`issue`, `pr`) against the working directory (`--cwd`, or the invocation directory), dropping `.` and folding `..` lexically; this also applies to absolute paths, and a `..` that would step back out of a symbolic link, a regular file or a missing directory is not folded, so the path is still rejected as `unsafe_path`. Before, `specgit init --config-file .specgit.yaml` failed with an `unsafe_path` diagnostic that did not name the path, while the same command with an absolute path succeeded ([#954](https://github.com/LeXwDeX/SpecGit/issues/954)). The `unsafe_path` diagnostic for a non-absolute or traversing asset path now includes the rejected path; for a selected input file its remedy points at the path instead of an asset transaction, and a missing input file is named.
