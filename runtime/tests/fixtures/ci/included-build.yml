@@ -1,0 +1,3 @@
+build-docs:
+  stage: build
+  script: [cargo doc --no-deps]

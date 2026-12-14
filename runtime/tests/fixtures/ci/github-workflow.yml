@@ -1,0 +1,35 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      verbose:
+        description: Verbose output
+        type: boolean
+        default: false
+
+env: &env
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    env:
+      <<: *env
+      RUST_BACKTRACE: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.verbose }}
+        run: |
+          cargo test --locked
+          echo "done: yes"

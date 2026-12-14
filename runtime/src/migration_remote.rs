@@ -198,7 +198,7 @@ struct LocalInclude {
     rules: Option<serde::de::IgnoredAny>,
 }
 fn includes(bytes: &str) -> Result<Vec<Option<String>>, Diagnostic> {
-    let config: CiIncludes = serde_yaml_ng::from_str(bytes).map_err(|_| malformed())?;
+    let config: CiIncludes = crate::yaml::from_str(bytes).map_err(|_| malformed())?;
     let values = match config.include {
         None => vec![],
         Some(Includes::One(i)) => vec![i],

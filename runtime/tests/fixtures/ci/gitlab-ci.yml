@@ -1,0 +1,56 @@
+stages: [build, test, deploy]
+
+variables: &default-vars
+  GIT_DEPTH: "20"
+  CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
+
+.defaults: &defaults
+  image: rust:1.90
+  tags: [docker]
+  interruptible: true
+  before_script:
+    - rustc --version
+  cache:
+    key: "$CI_COMMIT_REF_SLUG"
+    paths: [.cargo/]
+
+.setup:
+  script:
+    - apt-get update -qq
+    - apt-get install -y -qq cmake
+
+include:
+  - local: /ci/build.yml
+    rules:
+      - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      - if: '$CI_COMMIT_BRANCH == "main"'
+  - /ci/test.yml
+  - local: ci/lint.yml
+
+build:
+  <<: *defaults
+  stage: build
+  variables:
+    <<: *default-vars
+    RUSTFLAGS: "-D warnings"
+  script:
+    - !reference [.setup, script]
+    - cargo build --release
+  artifacts:
+    paths: [target/release/app]
+    expire_in: 1 week
+
+deploy:
+  <<: *defaults
+  stage: deploy
+  environment:
+    name: production
+    url: https://app.example.invalid
+  script:
+    - !reference [.setup, script]
+    - !reference [build, artifacts]
+    - ./deploy.sh
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      when: manual
+      allow_failure: false

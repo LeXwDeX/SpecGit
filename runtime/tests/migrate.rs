@@ -782,6 +782,110 @@ fn gitlab_static_includes_are_followed_and_external_includes_are_explicitly_unve
         json!(["unverified_include:.gitlab-ci.yml"])
     );
 }
+/// Serves `files` as the remote default-branch tree and contents of a GitLab project.
+fn serve_gitlab_files(f: &Fixture, files: &[(&str, String)]) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    f.edit(|s| {
+        s["read_routes"][format!("projects/fixture%2Frepo/repository/tree?ref={MAIN}&recursive=true&per_page=100&page=1")]=json!(files.iter().map(|(p,_)|json!({"path":p,"id":"b".repeat(40),"type":"blob","mode":"100644"})).collect::<Vec<_>>());
+        for (p, bytes) in files {
+            s["read_routes"][format!("projects/fixture%2Frepo/repository/files/{}?ref={MAIN}",p.replace('/',"%2F"))]=json!({"file_path":p,"commit_id":MAIN,"blob_id":"b".repeat(40),"size":bytes.len(),"encoding":"base64","content":STANDARD.encode(bytes)});
+        }
+    });
+}
+#[test]
+fn realistic_gitlab_pipeline_with_anchors_merge_keys_and_reference_tags_is_scanned() {
+    let (f, path) = fixture("gitlab");
+    let root = include_str!("fixtures/ci/gitlab-ci.yml").to_string();
+    let files = [
+        (".gitlab-ci.yml", root.clone()),
+        (
+            "ci/build.yml",
+            include_str!("fixtures/ci/included-build.yml").into(),
+        ),
+        (
+            "ci/test.yml",
+            include_str!("fixtures/ci/included-test.yml").into(),
+        ),
+        (
+            "ci/lint.yml",
+            include_str!("fixtures/ci/included-lint.yml").into(),
+        ),
+    ];
+    serve_gitlab_files(&f, &files);
+    let p = preview(&f, &path, &[]);
+    // `<<: *defaults`, `!reference` and rules-bearing includes are ordinary CI syntax.
+    assert_eq!(p["exit"], 0, "{p}");
+    assert_eq!(
+        p["evidence"]["remote_retirement"]["scanned_paths"],
+        json!([
+            ".gitlab-ci.yml",
+            "ci/build.yml",
+            "ci/lint.yml",
+            "ci/test.yml"
+        ])
+    );
+    // A project include cannot be followed, so it must stay an explicit blocker.
+    let with_project = root.replace(
+        "  - local: ci/lint.yml\n",
+        "  - local: ci/lint.yml\n  - project: group/templates\n    file: /base.yml\n    ref: main\n",
+    );
+    assert_ne!(with_project, root);
+    let mut files = files;
+    files[0].1 = with_project;
+    serve_gitlab_files(&f, &files);
+    let p = preview(&f, &path, &[]);
+    assert_eq!(p["exit"], 3, "{p}");
+    assert_eq!(
+        p["evidence"]["remote_retirement"]["blockers"],
+        json!(["unverified_include:.gitlab-ci.yml"])
+    );
+}
+#[test]
+fn gitlab_pipeline_with_a_duplicate_key_is_reported_malformed_not_skipped() {
+    // Compatibility change: the previous parser tolerated duplicates inside values it
+    // ignored; the new one treats them as a malformed pipeline everywhere.
+    let (f, path) = fixture("gitlab");
+    let duplicated = format!(
+        "{}\nbuild:\n  script: [a]\n  script: [b]\n",
+        include_str!("fixtures/ci/gitlab-ci.yml")
+    );
+    serve_gitlab_files(&f, &[(".gitlab-ci.yml", duplicated)]);
+    let p = preview(&f, &path, &[]);
+    assert_eq!(p["exit"], 3, "{p}");
+    assert_eq!(p["diagnostics"][0]["code"], "malformed_response", "{p}");
+}
+#[test]
+fn github_workflow_with_anchors_and_expressions_is_scanned_without_false_blockers() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let (f, path) = fixture("github");
+    let content = include_str!("fixtures/ci/github-workflow.yml");
+    f.edit(|s| {
+        s["read_routes"]["repos/fixture/repo/actions/workflows?per_page=100&page=1"]=json!({"total_count":1,"workflows":[{"id":5,"state":"active","path":".github/workflows/ci.yml"}]});
+        s["read_routes"][format!("repos/fixture/repo/contents/.github/workflows/ci.yml?ref={MAIN}")]=json!({"path":".github/workflows/ci.yml","type":"file","sha":"b".repeat(40),"size":content.len(),"encoding":"base64","content":STANDARD.encode(content)});
+    });
+    let p = preview(&f, &path, &[]);
+    assert_eq!(p["exit"], 0, "{p}");
+    assert_eq!(p["evidence"]["remote_retirement"]["blockers"], json!([]));
+}
+#[test]
+fn edited_generated_gitlab_router_using_yaml_anchors_is_a_conflict_not_malformed() {
+    let (f, path) = fixture("gitlab");
+    let header = include_str!("fixtures/v1-gitlab-router.yml")
+        .lines()
+        .next()
+        .unwrap()
+        .to_string();
+    let edited = format!("{header}\n{}", include_str!("fixtures/ci/gitlab-ci.yml"));
+    fs::write(f.root.join(".gitlab-ci.yml"), edited).unwrap();
+    let p = preview(&f, &path, &[]);
+    assert_eq!(p["exit"], 3, "{p}");
+    let text = p.to_string();
+    assert!(
+        text.contains("user edits or an unrecognized generation"),
+        "{p}"
+    );
+    assert!(!text.contains("malformed"), "{p}");
+}
 #[test]
 fn custom_in_project_hook_is_preserved_outside_its_owned_block() {
     let (f, path) = fixture("github");

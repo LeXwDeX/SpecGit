@@ -78,7 +78,7 @@ fn entry_owned(text: &str) -> bool {
             )
         })
 }
-fn pristine_router(document: &serde_yaml_ng::Value) -> bool {
+fn pristine_router(document: &Value) -> bool {
     let Some(default) = document["specgit-request-completion"]["trigger"]["branch"].as_str() else {
         return false;
     };
@@ -120,7 +120,7 @@ fn pristine_router(document: &serde_yaml_ng::Value) -> bool {
             "trigger":trigger
         }
     });
-    serde_yaml_ng::to_value(expected).is_ok_and(|value| value == *document)
+    expected == *document
 }
 fn hook_json(bytes: &[u8], nested: bool) -> Result<Option<Vec<u8>>, Diagnostic> {
     let mut value = crate::input::json(bytes, 1_048_576, 24)?;
@@ -326,7 +326,7 @@ impl Inventory {
             } else if relative == ".gitlab-ci.yml"
                 && normalized.starts_with("# Managed by SpecGit: isolated GitLab routing.\n")
             {
-                let document: serde_yaml_ng::Value = serde_yaml_ng::from_slice(bytes)
+                let document: Value = crate::yaml::from_slice(bytes)
                     .map_err(|_| conflict("The legacy routing document is malformed."))?;
                 if !pristine_router(&document) {
                     return Err(conflict(

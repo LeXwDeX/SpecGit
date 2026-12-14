@@ -156,7 +156,7 @@ struct NativeMetadata {
     _about: Option<String>,
     // Assignment is a separate write, never authorized by selecting a template.
     #[serde(default)]
-    assignees: Option<serde_yaml_ng::Value>,
+    assignees: Option<serde_json::Value>,
 }
 fn metadata_labels<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     #[derive(Deserialize)]
@@ -185,13 +185,13 @@ fn markdown_metadata(raw: &str) -> Result<(NativeMetadata, String), Diagnostic> 
     let mut offset = 0;
     for line in rest.split_inclusive('\n') {
         if line.trim_end_matches(['\r', '\n']) == "---" {
-            let meta: NativeMetadata = serde_yaml_ng::from_str(&rest[..offset]).map_err(|_| {
+            let meta: NativeMetadata = crate::yaml::from_str(&rest[..offset]).map_err(|_| {
                 invalid("Invalid or unsupported native Markdown template metadata.")
             })?;
             if meta.assignees.as_ref().is_some_and(|v| match v {
-                serde_yaml_ng::Value::Null => false,
-                serde_yaml_ng::Value::String(s) => !s.trim().is_empty(),
-                serde_yaml_ng::Value::Sequence(s) => !s.is_empty(),
+                serde_json::Value::Null => false,
+                serde_json::Value::String(s) => !s.trim().is_empty(),
+                serde_json::Value::Array(s) => !s.is_empty(),
                 _ => true,
             }) {
                 return Err(invalid(

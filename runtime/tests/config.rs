@@ -1,7 +1,12 @@
 use specgit::{
-    config::{Declaration, INIT_CHECK_IDS, Labels, Language, Notification},
+    config::{
+        Declaration, INIT_CHECK_IDS, Labels, Language, Notification, Source, Template, Templates,
+    },
     diagnostic::Code,
 };
+fn parse(text: &str) -> Result<Declaration, specgit::diagnostic::Diagnostic> {
+    Declaration::parse(text.as_bytes())
+}
 #[test]
 fn defaults_and_full_roundtrip_preserve_shared_choices() {
     let d = Declaration::parse(b"version: 2\n").unwrap();
@@ -140,4 +145,132 @@ fn retired_checks_require_an_actionable_migration_and_agent_preferences_are_stri
     .unwrap();
     let roundtrip = Declaration::parse(&d.bytes().unwrap()).unwrap();
     assert!(roundtrip.agent.native_auto_merge && roundtrip.agent.close_issues_after_merge);
+}
+
+#[test]
+fn duplicate_keys_are_rejected_in_block_flow_nested_and_list_mappings() {
+    for bad in [
+        "version: 2\nlanguage: en\nlanguage: zh\n",
+        "version: 2\nagent:\n  native_auto_merge: true\n  native_auto_merge: false\n",
+        "version: 2\nagent: {native_auto_merge: true, native_auto_merge: false}\n",
+        "version: 2\ntags:\n  - name: a\n    color: '336699'\n    color: '336698'\n",
+        "version: 2\ntemplates:\n  issue:\n    source: inline\n    body: x\n    body: y\n",
+        "{version: 2, version: 2}\n",
+    ] {
+        assert!(parse(bad).is_err(), "accepted {bad:?}");
+    }
+}
+
+#[test]
+fn yes_no_on_off_are_not_booleans_but_remain_valid_text() {
+    for word in ["yes", "no", "on", "off", "Yes", "NO", "On"] {
+        for field in [
+            "agent: {native_auto_merge: W}",
+            "agent: {close_issues_after_merge: W}",
+            "validation: {titles: W}",
+            "validation: {bodies: W}",
+        ] {
+            let text = format!("version: 2\n{}\n", field.replace('W', word));
+            assert!(parse(&text).is_err(), "accepted {text:?}");
+        }
+        // The same words are ordinary text in string fields.
+        let d = parse(&format!("version: 2\nremote: {word}\n")).unwrap();
+        assert_eq!(d.remote.as_deref(), Some(word));
+    }
+    let d =
+        parse("version: 2\nagent: {native_auto_merge: true, close_issues_after_merge: false}\n")
+            .unwrap();
+    assert!(d.agent.native_auto_merge && !d.agent.close_issues_after_merge);
+}
+
+#[test]
+fn null_spellings_follow_the_field_type_and_collections_reject_explicit_null() {
+    // String fields keep the literal text, as the previous parser did.
+    let d = parse("version: 2\ntags: [{name: a, color: '336699', description: ~}]\n").unwrap();
+    assert_eq!(d.tags[0].description, "~");
+    let d = parse("version: 2\ntags: [{name: a, color: '336699', description: null}]\n").unwrap();
+    assert_eq!(d.tags[0].description, "null");
+    let d = parse("version: 2\ntags: [{name: a, color: '336699', description: }]\n").unwrap();
+    assert_eq!(d.tags[0].description, "");
+    // Optional fields treat null spellings as absent.
+    for value in ["~", "null", ""] {
+        let d = parse(&format!("version: 2\nremote: {value}\ntarget: {value}\n")).unwrap();
+        assert!(d.remote.is_none() && d.target.is_none(), "{value:?}");
+    }
+    // Compatibility change: an explicit null no longer stands in for an empty collection.
+    for bad in [
+        "version: 2\ntags: ~\n",
+        "version: 2\nvalidation: ~\n",
+        "version: 2\nagent: ~\n",
+        "version: 2\nobservation: {notify: ~}\n",
+        "version: 2\ntemplates: {issue: {source: inline, body: ~}}\n",
+    ] {
+        assert!(parse(bad).is_err(), "accepted {bad:?}");
+    }
+}
+
+#[test]
+fn explicit_type_tags_are_rejected_for_text_fields() {
+    assert!(parse("version: 2\ntags: [{name: a, color: !!int 336699}]\n").is_err());
+    assert!(parse("version: 2\nremote: !!int 7\n").is_err());
+    // An unquoted all-digit scalar is still read as the text it spells.
+    let d = parse("version: 2\ntags: [{name: a, color: 336699}]\n").unwrap();
+    assert_eq!(d.tags[0].color, "336699");
+}
+
+#[test]
+fn serialized_declarations_round_trip_values_that_need_quoting() {
+    let inline = |body: String| Template {
+        source: Source::Inline,
+        body: Some(body),
+        title: Some("yes".into()),
+        required_sections: Some(vec!["off".into(), "null".into(), "123".into()]),
+        ..Template::default()
+    };
+    let long_body = "word ".repeat(4000) + "tail\nsecond line\n";
+    let mut declaration = Declaration {
+        remote: Some("~".into()),
+        target: Some("null".into()),
+        language: Language::Zh,
+        templates: Templates {
+            issue: inline("line one\n\n  indented: colon\n# not a comment\n---\n".into()),
+            pr: inline(long_body),
+        },
+        ..Declaration::default()
+    };
+    for (index, name) in ["on", "yes", "null", "123", "1e3", "true"]
+        .into_iter()
+        .enumerate()
+    {
+        declaration.tags.push(specgit::config::Tag {
+            name: name.into(),
+            // Digits only, and a spelling that a YAML float parser would accept.
+            color: ["123456", "000000", "123e45", "000e00", "1e0000", "999999"][index].into(),
+            description: ["off", "~", "null", "a: b", "- x", "'q' \"d\""][index].into(),
+        });
+    }
+    let bytes = declaration.bytes().unwrap();
+    let again = Declaration::parse(&bytes).unwrap();
+    assert_eq!(again, declaration);
+    // Re-serializing what was read is stable, so a later rewrite never shows a diff.
+    assert_eq!(again.bytes().unwrap(), bytes);
+}
+
+#[test]
+fn bytes_over_keeps_equivalent_files_and_rewrites_changed_ones() {
+    // Library-era style: single quotes, flow maps, unquoted `off`, comments.
+    let old = b"# note\nversion: 2\nlanguage: 'zh'\nvalidation: {labels: off}\ntags:\n- {name: a, color: '336699', description: 'off'}\n";
+    let parsed = Declaration::parse(old).unwrap();
+    assert_eq!(parsed.bytes_over(Some(old)).unwrap(), old);
+    let mut changed = parsed.clone();
+    changed.language = Language::En;
+    let written = changed.bytes_over(Some(old)).unwrap();
+    assert_ne!(written, old);
+    assert_eq!(Declaration::parse(&written).unwrap(), changed);
+    // Absent or unreadable preimages are replaced by the canonical form.
+    assert_eq!(parsed.bytes_over(None).unwrap(), parsed.bytes().unwrap());
+    assert_eq!(
+        parsed.bytes_over(Some(b"version: 2\nbogus: 1\n")).unwrap(),
+        parsed.bytes().unwrap()
+    );
 }

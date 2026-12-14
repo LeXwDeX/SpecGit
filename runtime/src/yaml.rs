@@ -1,0 +1,231 @@
+//! The only YAML parsing and writing policy; every call site goes through it.
+//! This module performs no file access, process execution or forge operations.
+//! Limits are explicit so a dependency default change cannot loosen them silently.
+use serde::{Serialize, de::DeserializeOwned};
+
+/// Input cap shared with the declaration size limit.
+pub(crate) const MAX_BYTES: usize = 1024 * 1024;
+
+fn options() -> serde_saphyr::Options {
+    let mut o = serde_saphyr::Options::default();
+    o.duplicate_keys = serde_saphyr::options::DuplicateKeyPolicy::Error;
+    // `yes`/`no`/`on`/`off` are plain text, never booleans.
+    o.strict_booleans = true;
+    // Typed deserialization never sees `<<` as a merge, matching the previous parser.
+    o.merge_keys = serde_saphyr::options::MergeKeyPolicy::AsOrdinary;
+    // `~`, `null` and empty values stay readable as text for String fields, as before.
+    o.null_as_string = true;
+    o.emit_comments = false;
+    o.with_snippet = false;
+    o.alias_limits.max_total_replayed_events = 100_000;
+    o.alias_limits.max_replay_stack_depth = 16;
+    o.alias_limits.max_alias_expansions_per_anchor = 1_000;
+    let mut b = serde_saphyr::Budget::default();
+    b.max_reader_input_bytes = Some(MAX_BYTES);
+    b.max_events = 200_000;
+    b.max_nodes = 100_000;
+    b.max_aliases = 1_000;
+    b.max_anchors = 1_000;
+    b.max_recorded_anchor_events = 100_000;
+    b.max_recorded_anchor_bytes = 4 * MAX_BYTES;
+    b.max_depth = 32;
+    b.flow_nesting_limit = 32;
+    b.max_documents = 1;
+    b.max_total_scalar_bytes = 4 * MAX_BYTES;
+    b.max_merge_keys = 1_000;
+    o.budget = Some(b);
+    o
+}
+
+pub(crate) fn from_slice<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_saphyr::Error> {
+    serde_saphyr::from_slice_with_options(bytes, options())
+}
+
+pub(crate) fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_saphyr::Error> {
+    serde_saphyr::from_str_with_options(text, options())
+}
+
+pub(crate) fn to_string<T: Serialize>(value: &T) -> Result<String, serde_saphyr::ser::Error> {
+    serde_saphyr::to_string(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::Deserialize;
+    use serde::de::IgnoredAny;
+    use serde_json::{Value, json};
+
+    fn parse(text: &str) -> Result<Value, serde_saphyr::Error> {
+        from_str(text)
+    }
+
+    #[test]
+    fn duplicate_keys_are_rejected_at_every_level_including_skipped_values() {
+        for text in [
+            "a: 1\na: 2\n",
+            "outer:\n  a: 1\n  a: 2\n",
+            "outer: {a: 1, a: 2}\n",
+            "list:\n  - a: 1\n    a: 2\n",
+            "{a: 1, b: {c: 1, c: 2}}\n",
+        ] {
+            assert!(parse(text).is_err(), "accepted {text:?}");
+            // CI files are read through IgnoredAny; the duplicate is still fatal.
+            assert!(from_str::<IgnoredAny>(text).is_err(), "ignored {text:?}");
+        }
+        assert!(parse("a: 1\nb: 2\n").is_ok());
+    }
+
+    #[test]
+    fn yes_no_on_off_are_text_and_never_booleans() {
+        for word in ["yes", "no", "on", "off", "Yes", "NO", "On", "OFF", "y", "n"] {
+            assert!(from_str::<bool>(word).is_err(), "{word} read as bool");
+            assert_eq!(from_str::<String>(word).unwrap(), word);
+            assert_eq!(parse(word).unwrap(), Value::String(word.into()));
+        }
+        assert!(from_str::<bool>("true").unwrap());
+        assert!(!from_str::<bool>("false").unwrap());
+    }
+
+    #[test]
+    fn null_spellings_stay_readable_as_text_for_string_fields() {
+        #[derive(Deserialize)]
+        struct Row {
+            k: String,
+        }
+        for (text, expected) in [
+            ("k: ~", "~"),
+            ("k: null", "null"),
+            ("k: Null", "Null"),
+            ("k:", ""),
+        ] {
+            assert_eq!(from_str::<Row>(text).unwrap().k, expected, "{text:?}");
+        }
+        #[derive(Deserialize)]
+        struct Optional {
+            k: Option<String>,
+        }
+        assert_eq!(from_str::<Optional>("k: ~").unwrap().k, None);
+        assert_eq!(
+            from_str::<Vec<String>>("[~, null, a]").unwrap(),
+            ["~", "null", "a"]
+        );
+    }
+
+    #[test]
+    fn merge_keys_are_ordinary_keys_and_tags_in_skipped_values_are_accepted() {
+        let value = parse("base: &b {k: 1}\nuse:\n  <<: *b\n  own: 2\n").unwrap();
+        assert_eq!(value["use"], json!({"<<": {"k": 1}, "own": 2}));
+        // GitLab's `!reference` tag appears in values that SpecGit skips.
+        assert!(
+            from_str::<IgnoredAny>("a:\n  script:\n    - !reference [.setup, script]\n").is_ok()
+        );
+    }
+
+    #[test]
+    fn untyped_values_reject_sequence_and_mapping_keys_and_read_scalar_keys_as_text() {
+        // serde_json objects only have text keys, so complex keys cannot be represented.
+        for text in ["? [a]\n: x\n", "? {a: b}\n: x\n"] {
+            assert!(parse(text).is_err(), "accepted {text:?}");
+        }
+        assert_eq!(
+            parse("~: x\n1: y\ntrue: z\n").unwrap(),
+            json!({"~": "x", "1": "y", "true": "z"})
+        );
+    }
+
+    fn alias_tower(levels: usize, fan: usize) -> String {
+        let leaf = vec!["x"; fan].join(",");
+        let mut text = format!("a0: &a0 [{leaf}]\n");
+        for level in 1..levels {
+            let refs = vec![format!("*a{}", level - 1); fan].join(",");
+            text.push_str(&format!("a{level}: &a{level} [{refs}]\n"));
+        }
+        text
+    }
+
+    #[test]
+    fn exponential_alias_expansion_is_rejected_while_small_sharing_is_allowed() {
+        assert!(parse(&alias_tower(3, 3)).is_ok());
+        // 10^10 expanded nodes if the parser followed every alias.
+        assert!(parse(&alias_tower(10, 10)).is_err());
+        assert!(from_str::<IgnoredAny>(&alias_tower(10, 10)).is_err());
+    }
+
+    #[test]
+    fn quadratic_alias_replay_of_one_large_anchor_is_rejected() {
+        let make = |items: usize, refs: usize| {
+            format!(
+                "base: &b [{}]\nuse: [{}]\n",
+                vec!["x"; items].join(","),
+                vec!["*b"; refs].join(",")
+            )
+        };
+        assert!(parse(&make(10, 3)).is_ok());
+        // 900 * 1000 replayed events, far over the replay budget.
+        assert!(parse(&make(1000, 900)).is_err());
+    }
+
+    #[test]
+    fn very_deep_nesting_is_rejected_quickly_in_flow_and_block_style() {
+        let flow = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        assert!(parse(&flow(8)).is_ok());
+        assert!(parse(&flow(100_000)).is_err());
+        let block = |depth: usize| {
+            (0..depth)
+                .map(|i| format!("{}k{i}:\n", " ".repeat(i)))
+                .collect::<String>()
+        };
+        assert!(parse(&block(8)).is_ok());
+        assert!(parse(&block(2_000)).is_err());
+    }
+
+    #[test]
+    fn oversized_scalars_and_extra_documents_are_rejected() {
+        assert!(parse(&format!("k: {}\n", "a".repeat(1024))).is_ok());
+        // Five MiB is over the 4 MiB scalar budget without needing gigabytes of input.
+        assert!(parse(&format!("k: {}\n", "a".repeat(5 * 1024 * 1024))).is_err());
+        assert!(parse("a: 1\n---\nb: 2\n").is_err());
+    }
+
+    #[test]
+    fn serialized_text_that_could_be_another_type_is_quoted_and_round_trips() {
+        #[derive(Debug, PartialEq, Deserialize, serde::Serialize)]
+        struct Row {
+            value: String,
+        }
+        for value in [
+            "off",
+            "yes",
+            "No",
+            "null",
+            "~",
+            "123",
+            "1.5",
+            "0x1F",
+            "true",
+            "a: b",
+            "- a",
+            "# c",
+            "line1\nline2\n",
+            "  padded  ",
+            "",
+            "it's",
+            "say \"hi\"",
+            "日本語",
+            "\ttab",
+        ] {
+            let row = Row {
+                value: value.into(),
+            };
+            let text = to_string(&row).unwrap();
+            assert_eq!(
+                from_str::<Row>(&text).unwrap(),
+                row,
+                "{value:?} via {text:?}"
+            );
+            // Same input, same bytes: a later rewrite must not introduce a diff.
+            assert_eq!(to_string(&row).unwrap(), text);
+        }
+    }
+}
