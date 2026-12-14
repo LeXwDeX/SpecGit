@@ -330,8 +330,11 @@ fn shared_mode() -> Option<Permissions> {
 
 /// Paths Git tracks, by canonical project root, supplied by the layer that may
 /// ask Git. A project asset recorded under an earlier mode is compared only by
-/// what Git can express while it is tracked: the executable bit and read-only.
+/// what Git can express while it is tracked: the executable bit and read-only,
+/// and it may not gain other-write or change setuid, setgid or sticky bits.
 /// Anything not recorded here, including every private state file, stays exact.
+/// This is process-wide: each command refreshes it before planning, and a
+/// caller that skips the refresh sees the last recorded state for that root.
 static TRACKED: Mutex<BTreeMap<PathBuf, BTreeSet<PathBuf>>> = Mutex::new(BTreeMap::new());
 
 /// Replace what is known as tracked under `root`. An empty set (also the
@@ -1976,9 +1979,10 @@ impl PermissionRecord {
     /// Exact equality, except that a Git-tracked file only has to agree on what
     /// Git can represent: any executable bit and the read-only state. Checkout
     /// rewrites the other mode bits (group write under umask 002), which says
-    /// nothing about the content. It never makes a file world-writable or sets
-    /// setuid, setgid or sticky bits, so the observed mode may not carry an
-    /// other-write bit the record lacks and its special bits must match.
+    /// nothing about the content. Short of a zero umask it never makes a file
+    /// world-writable, and it never sets setuid, setgid or sticky bits, so the
+    /// observed mode may not carry an other-write bit the record lacks and its
+    /// special bits must match.
     fn agrees(&self, observed: &Self, tracked: bool) -> bool {
         if self == observed {
             return true;

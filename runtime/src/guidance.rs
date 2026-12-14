@@ -409,6 +409,9 @@ pub fn changes(
 /// Inspect an already selected init guidance installation without creating one.
 /// A receipt or a certified marked block is the selection evidence. If AGENTS.md
 /// has disappeared, its unrecorded manual content cannot be reconstructed.
+/// Tracked guidance is compared by Git's mode bits only after the caller ran
+/// `local_exclude::record_tracked` for `root`; otherwise it uses whatever this
+/// process last recorded for `root`, which is exact comparison if nothing was.
 pub fn health_plan(
     root: &Path,
     private: &Path,
