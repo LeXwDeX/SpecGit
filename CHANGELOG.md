@@ -6,7 +6,7 @@ and [release procedure](runtime/distribution/README.md).
 
 # Unreleased
 
-- Ignore a Git worktree registry entry that has no `gitdir` marker when checking whether the shared CLI lives inside a linked checkout. Such an entry names no checkout and Git itself ignores it; only private SpecGit state can remain there, and it is preserved. Previously every command that validates the shared executable (`init`, `setup`, hook checks) failed with "Git worktree metadata cannot be read." A stray file in the registry, or a link that does not resolve to a directory, is ignored the same way. A `gitdir` marker that exists but is empty or unreadable is still rejected. (#1000)
+- Ignore a Git worktree registry entry that has no `gitdir` marker when checking whether the shared CLI lives inside a linked checkout. Such an entry names no checkout and Git itself ignores it; only private SpecGit state can remain there, and it is preserved. Previously every command that validates the shared executable (`init`, `setup`, hook checks) failed with "Git worktree metadata cannot be read." A stray file in the registry, or a link that does not resolve to a directory (dangling, looping or through a file), is ignored the same way. A `gitdir` marker that exists but is empty or unreadable is still rejected. (#1000)
 
 # 2.25.1
 

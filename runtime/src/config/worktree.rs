@@ -300,6 +300,18 @@ fn common_dir(root: &Path) -> Result<Option<PathBuf>, Diagnostic> {
     Ok(Some(common))
 }
 
+/// A registry entry vanished, or its link is dangling, loops or crosses a non-directory.
+fn unresolved_link(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::ELOOP) {
+        return true;
+    }
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
+}
+
 /// Reject an executable under any checkout linked to this repository.
 /// Missing Git markers in simple fixture projects retain the caller's root-only check.
 pub fn source_in_same_repository_checkout(source: &Path, root: &Path) -> Result<bool, Diagnostic> {
@@ -331,12 +343,13 @@ pub fn source_in_same_repository_checkout(source: &Path, root: &Path) -> Result<
         let entry = entry.map_err(|_| Diagnostic::input("Git worktree registry is incomplete."))?;
         let unreadable = || Diagnostic::input("Git worktree metadata cannot be read.");
         // Git reads `<entry>/gitdir` through the entry, so a stray regular file,
-        // special file or link that does not resolve to a directory names no
-        // checkout and Git ignores it.
+        // special file or link that does not resolve to a directory (dangling,
+        // looping or through a non-directory) names no checkout and Git ignores it.
+        // Any other failure, such as a permission error, still fails closed.
         match std::fs::metadata(entry.path()) {
             Ok(metadata) if metadata.is_dir() => {}
             Ok(_) => continue,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) if unresolved_link(&error) => continue,
             Err(_) => return Err(unreadable()),
         }
         let gitdir = entry.path().join("gitdir");
@@ -1800,12 +1813,33 @@ mod tests {
         fs::write(registry.join(".DS_Store"), b"").unwrap();
         assert!(!source_in_same_repository_checkout(&outside, &project).unwrap());
 
-        // Nor does a link to a file or a dangling link, which Git also ignores.
+        // Nor does a link that does not resolve to a directory, which Git also ignores.
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&outside, registry.join("file-link")).unwrap();
             std::os::unix::fs::symlink(base.join("missing"), registry.join("dangling")).unwrap();
+            std::os::unix::fs::symlink(registry.join("loop"), registry.join("loop")).unwrap();
+            std::os::unix::fs::symlink(outside.join("child"), registry.join("through-file"))
+                .unwrap();
             assert!(!source_in_same_repository_checkout(&outside, &project).unwrap());
+
+            // A link whose target cannot be inspected is not silently ignored.
+            use std::os::unix::fs::PermissionsExt;
+            let locked = base.join("locked");
+            fs::create_dir_all(locked.join("entry")).unwrap();
+            let link = registry.join("locked");
+            std::os::unix::fs::symlink(locked.join("entry"), &link).unwrap();
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+            if fs::metadata(&link).is_err() {
+                assert!(
+                    source_in_same_repository_checkout(&outside, &project)
+                        .unwrap_err()
+                        .message
+                        .contains("worktree metadata")
+                );
+            } // A privileged user can still inspect the target.
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::remove_file(&link).unwrap();
         }
 
         // A live linked checkout is still found next to the orphan entry.
