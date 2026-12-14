@@ -329,11 +329,16 @@ pub fn source_in_same_repository_checkout(source: &Path, root: &Path) -> Result<
             ));
         }
         let entry = entry.map_err(|_| Diagnostic::input("Git worktree registry is incomplete."))?;
+        let unreadable = || Diagnostic::input("Git worktree metadata cannot be read.");
+        // A stray regular file in the registry names no checkout; Git ignores it.
+        if entry.file_type().map_err(|_| unreadable())?.is_file() {
+            continue;
+        }
         let gitdir = entry.path().join("gitdir");
         // An entry without `gitdir` names no checkout: Git ignores it and only
         // private SpecGit state can remain there, so it cannot hold a runnable
         // source. A present but unreadable or malformed marker still fails.
-        if !present(&gitdir)? {
+        if !present(&gitdir).map_err(|_| unreadable())? {
             continue;
         }
         let marker = metadata_path(&gitdir)?;
@@ -1785,6 +1790,10 @@ mod tests {
             orphan.join("selection.json").is_file(),
             "orphan state is preserved"
         );
+
+        // A stray regular file in the registry names no checkout either.
+        fs::write(registry.join(".DS_Store"), b"").unwrap();
+        assert!(!source_in_same_repository_checkout(&outside, &project).unwrap());
 
         // A live linked checkout is still found next to the orphan entry.
         let linked = base.join("linked");
