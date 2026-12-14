@@ -20,8 +20,13 @@ fn hook(f: &delivery::Fixture, event: &str, payload: Value) -> std::process::Out
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     // Legacy callbacks return without reading stdin, so the child can exit
-    // before this write. Only that broken pipe is expected.
+    // before this write. Only that broken pipe, and only for those events, is
+    // expected; events that consume input must still accept the whole payload.
     if let Err(error) = stdin.write_all(&serde_json::to_vec(&payload).unwrap()) {
+        assert!(
+            matches!(event, "PostToolUse" | "Stop"),
+            "{event} rejected its input: {error}"
+        );
         assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
     }
     drop(stdin);
@@ -83,6 +88,7 @@ fn legacy_callbacks_return_before_reading_stalled_or_malformed_input() {
             assert!(output.stderr.is_empty());
         }
         let output = hook(&f, event, json!({"hook_event_name":"wrong"}));
+        assert!(output.status.success());
         assert!(output.stdout.is_empty());
         assert!(output.stderr.is_empty());
     }
