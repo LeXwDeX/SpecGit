@@ -866,8 +866,9 @@ that state through a separate explicit maintenance decision before retrying
 setup. The one exception is a file Git tracks: Git records only the executable
 bit, so a checkout may rewrite the other mode bits of an unchanged file. For a
 tracked asset, a difference limited to those bits is not a conflict; the
-executable bit, the read-only state and the content still must match, and the
-observed mode may not add other-write (0644 and 0664 pass, 0666 does not). A
+executable bit, the read-only state, the setuid, setgid and sticky bits and
+the content still must match, and the observed mode may not add other-write
+(0644 and 0664 pass, 0666 does not). A
 deleted asset is recreated when its recorded mode is an ordinary writable,
 non-executable file mode, whatever the current umask. A file
 Git does not track, a failed tracking lookup and private state (receipts,

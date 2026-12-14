@@ -312,13 +312,17 @@ fn tracked_assets_tolerate_group_write_but_not_world_write() {
     project.set_mode(".claude/settings.json", 0o664);
     let ok = project.cli("022", &["remove"]);
     assert_eq!(ok["status"], "prepared", "{ok}");
-    project.set_mode(".claude/settings.json", 0o666);
-    let conflict = project.cli("022", &["remove"]);
-    assert_eq!(conflict["exit"], 3, "{conflict}");
-    assert!(
-        diagnostics(&conflict).contains("ownership_conflict"),
-        "{conflict}"
-    );
+    // Checkout never makes a file world-writable or sets setuid.
+    for mode in [0o666, 0o4664] {
+        project.set_mode(".claude/settings.json", mode);
+        assert_eq!(project.mode(".claude/settings.json"), mode);
+        let conflict = project.cli("022", &["remove"]);
+        assert_eq!(conflict["exit"], 3, "{mode:o}: {conflict}");
+        assert!(
+            diagnostics(&conflict).contains("ownership_conflict"),
+            "{mode:o}: {conflict}"
+        );
+    }
 }
 
 const SKILL: &str = ".agents/skills/specgit-native/SKILL.md";

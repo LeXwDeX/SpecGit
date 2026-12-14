@@ -1976,8 +1976,9 @@ impl PermissionRecord {
     /// Exact equality, except that a Git-tracked file only has to agree on what
     /// Git can represent: any executable bit and the read-only state. Checkout
     /// rewrites the other mode bits (group write under umask 002), which says
-    /// nothing about the content. It never makes a file world-writable, so the
-    /// observed mode may not carry an other-write bit the record lacks.
+    /// nothing about the content. It never makes a file world-writable or sets
+    /// setuid, setgid or sticky bits, so the observed mode may not carry an
+    /// other-write bit the record lacks and its special bits must match.
     fn agrees(&self, observed: &Self, tracked: bool) -> bool {
         if self == observed {
             return true;
@@ -1990,6 +1991,7 @@ impl PermissionRecord {
                 (Some(recorded), Some(current))
                     if (recorded & 0o111 != 0) == (current & 0o111 != 0)
                         && current & 0o002 <= recorded & 0o002
+                        && current & 0o7000 == recorded & 0o7000
             )
     }
     /// The shape of a mode an ordinary new file gets under some umask: writable,

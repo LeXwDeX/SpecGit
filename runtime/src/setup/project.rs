@@ -1881,6 +1881,8 @@ async fn exclusion_health(
         {
             continue;
         }
+        // The sibling's Skill ownership below compares tracked files by Git's bits too.
+        crate::local_exclude::record_tracked(process, &sibling.root).await;
         let sibling_private = sibling.private_root.join("agent-assets");
         let receipt = sibling_private.join("ownership.json");
         let (snapshot, selected) = read(&sibling.root, &sibling_private)?;
