@@ -167,7 +167,7 @@ pub(super) async fn apply(
                 .filter(|_| journaled),
         )?,
     );
-    let mut changes = vec![declaration_change];
+    let mut changes = vec![declaration_change.shared()];
     let crate::setup::project::Initialization {
         changes: integration,
         dependencies: integration_dependencies,

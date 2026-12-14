@@ -320,7 +320,7 @@ async fn execute(options: Options, process: Process, cwd: &Path) -> Result<Repor
             }
             after.extend_from_slice(format!("\n{}\n", guidance::render(&declaration)).as_bytes());
             change.after = Some(after);
-            changes.push(change);
+            changes.push(change.shared());
         }
         if let Some(host) = &options.api_host {
             let base = project::resolve(
@@ -340,12 +340,15 @@ async fn execute(options: Options, process: Process, cwd: &Path) -> Result<Repor
             &changes,
         )?);
         // Configuration is last: local writers are retired and their preimages are durable first.
-        changes.push(Change {
-            path: root.join(".specgit.yaml"),
-            permissions: legacy.permissions.clone(),
-            before: legacy,
-            after: Some(declaration.bytes()?),
-        });
+        changes.push(
+            Change {
+                path: root.join(".specgit.yaml"),
+                permissions: legacy.permissions.clone(),
+                before: legacy,
+                after: Some(declaration.bytes()?),
+            }
+            .shared(),
+        );
     }
     let local_exclusion = if options.retire_only {
         serde_json::Value::Null

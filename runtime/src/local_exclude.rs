@@ -339,6 +339,28 @@ fn mixed_guidance(root: &Path, changes: &[Change]) -> Result<Vec<&'static str>, 
     Ok(mixed)
 }
 
+/// Files a project commits and that SpecGit may create or refresh. Git rewrites
+/// their non-executable mode bits on checkout, so ownership checks compare a
+/// tracked one only by the bits Git keeps.
+const COMMITTABLE: [&str; 7] = [
+    ".specgit.yaml",
+    "AGENTS.md",
+    "AGENTS.override.md",
+    "CLAUDE.md",
+    ".claude/settings.json",
+    ".codex/hooks.json",
+    ".opencode/hooks.json",
+];
+
+/// Tell the asset store which committable project files Git tracks right now.
+/// Any failed probe records nothing, so every permission comparison stays exact.
+/// Call this before planning from each command that checks recorded ownership.
+pub async fn record_tracked(process: &Process, root: &Path) {
+    let names: Vec<&str> = COMMITTABLE.into_iter().chain(SKILL_PATHS).collect();
+    let tracked = tracked(process, root, &names).await.unwrap_or_default();
+    crate::assets::record_tracked(root, tracked.into_iter().map(PathBuf::from));
+}
+
 pub(crate) async fn tracked(
     process: &Process,
     root: &Path,

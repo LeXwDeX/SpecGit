@@ -1130,6 +1130,56 @@ fn doctor_native_exclude_rebuilds_shared_rules_only_for_proven_sibling_owners() 
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn doctor_native_exclude_accepts_a_tracked_sibling_skill_that_git_rewrote_with_group_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = native_exclude_fixture::Fixture::new("github");
+    assert_eq!(f.run(&["setup", "--agent", "generic"])["exit"], 0);
+    let sibling = f.root.parent().unwrap().join("tracked-consumer");
+    let git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    git(
+        &f.root,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "tracked-consumer",
+            "../tracked-consumer",
+        ],
+    );
+    let installed = f
+        .command(&["setup", "--agent", "claude"])
+        .current_dir(&sibling)
+        .output()
+        .unwrap();
+    assert!(installed.status.success(), "{installed:?}");
+    // The sibling commits its Skill, and a checkout rewrites only the group write bit.
+    let skill = sibling.join(".claude/skills/specgit-native/SKILL.md");
+    git(
+        &sibling,
+        &["add", "-f", "--", ".claude/skills/specgit-native/SKILL.md"],
+    );
+    let mode = fs::metadata(&skill).unwrap().permissions().mode() & 0o7777;
+    fs::set_permissions(&skill, fs::Permissions::from_mode(mode ^ 0o020)).unwrap();
+    let exclude = f.root.join(".git/info/exclude");
+    strip_exclude_block(&exclude);
+    let fixed = f.run(&["doctor", "--offline", "--fix"]);
+    assert_eq!(fixed["exit"], 0, "{fixed}");
+    let repaired = fs::read_to_string(exclude).unwrap();
+    assert!(
+        repaired.contains("/.claude/skills/specgit-native/SKILL.md"),
+        "{repaired}"
+    );
+}
+
 #[test]
 fn doctor_coordinates_setup_owned_guard_refresh_and_preserves_independent_guard_repairs() {
     for independent in [false, true] {

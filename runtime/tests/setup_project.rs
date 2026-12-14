@@ -719,6 +719,20 @@ fn health_plan_restores_only_an_owned_missing_hook_map() {
     assert_eq!(files(&f.base), before);
 }
 
+/// The mode an ordinary new file gets under this process's umask.
+#[cfg(unix)]
+fn umask_file_mode() -> u32 {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let directory = tempfile::tempdir().unwrap();
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o666)
+        .open(directory.path().join("probe"))
+        .unwrap();
+    file.metadata().unwrap().permissions().mode() & 0o666
+}
+
 #[cfg(unix)]
 #[test]
 fn health_plan_does_not_reset_changed_permissions() {
@@ -726,7 +740,9 @@ fn health_plan_does_not_reset_changed_permissions() {
     let (f, options) = fixture(vec![Agent::Generic]);
     install(&options, &f).unwrap();
     let skill = f.root.join(".agents/skills/specgit-native/SKILL.md");
-    fs::set_permissions(&skill, fs::Permissions::from_mode(0o644)).unwrap();
+    // The skill is untracked, so any mode change is drift whatever the umask made it.
+    let drifted = fs::metadata(&skill).unwrap().permissions().mode() & 0o777 ^ 0o040;
+    fs::set_permissions(&skill, fs::Permissions::from_mode(drifted)).unwrap();
     let before = files(&f.base);
     assert_eq!(
         health_plan(&f.root, &f.private, &f.source)
@@ -738,7 +754,7 @@ fn health_plan_does_not_reset_changed_permissions() {
     assert_eq!(files(&f.base), before);
     assert_eq!(
         fs::metadata(&skill).unwrap().permissions().mode() & 0o777,
-        0o644
+        drifted
     );
 }
 
@@ -758,11 +774,20 @@ fn permission_drift_rejects_setup_refresh_and_uninstall_without_adopting_changes
         options.opencode_claude_hooks = true;
         install(&options, &f).unwrap();
         let path = f.root.join(relative);
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        // Committable assets follow the umask; private state stays owner-only.
+        let created = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let expected = if relative.contains("specgit-v2") {
             0o600
+        } else {
+            umask_file_mode()
+        };
+        assert_eq!(created, expected, "{relative}");
+        let drifted = created ^ 0o040;
+        let (recorded_text, observed_text) = (
+            format!("recorded unix_mode={created:04o}"),
+            format!("observed unix_mode={drifted:04o}"),
         );
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(drifted)).unwrap();
         let before = files(&f.base);
         let modes: BTreeMap<_, _> = before
             .keys()
@@ -781,8 +806,8 @@ fn permission_drift_rejects_setup_refresh_and_uninstall_without_adopting_changes
                 options.dry_run = dry_run;
                 let error = install(&options, &f).expect_err(relative);
                 assert_eq!(error.code, Code::OwnershipConflict, "{relative}: {error}");
-                assert!(error.message.contains("recorded unix_mode=0600"), "{error}");
-                assert!(error.message.contains("observed unix_mode=0644"), "{error}");
+                assert!(error.message.contains(&recorded_text), "{error}");
+                assert!(error.message.contains(&observed_text), "{error}");
                 assert!(
                     error.message.contains(&path.to_string_lossy().to_string()),
                     "{error}"
@@ -807,8 +832,8 @@ fn permission_drift_rejects_setup_refresh_and_uninstall_without_adopting_changes
         }
         let error = health_plan(&f.root, &f.private, &f.source).err().unwrap();
         assert_eq!(error.code, Code::OwnershipConflict);
-        assert!(error.message.contains("recorded unix_mode=0600"), "{error}");
-        assert!(error.message.contains("observed unix_mode=0644"), "{error}");
+        assert!(error.message.contains(&recorded_text), "{error}");
+        assert!(error.message.contains(&observed_text), "{error}");
         assert_eq!(files(&f.base), before);
         for (path, mode) in modes {
             assert_eq!(fs::metadata(path).unwrap().permissions().mode(), mode);
@@ -1234,7 +1259,14 @@ fn cli_setup_and_doctor_report_recorded_and_observed_hook_permissions() {
     );
     install(&options, &f).unwrap();
     let path = f.root.join(".opencode/hooks.json");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    let created = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(created, umask_file_mode());
+    let drifted = created ^ 0o040;
+    let (recorded_text, observed_text) = (
+        format!("recorded unix_mode={created:04o}"),
+        format!("observed unix_mode={drifted:04o}"),
+    );
+    fs::set_permissions(&path, fs::Permissions::from_mode(drifted)).unwrap();
     let before = files(&f.base);
     for args in [
         vec!["setup", "--dry-run"],
@@ -1256,8 +1288,8 @@ fn cli_setup_and_doctor_report_recorded_and_observed_hook_permissions() {
         let diagnostics = report["diagnostics"].to_string();
         for expected in [
             "ownership_conflict",
-            "recorded unix_mode=0600",
-            "observed unix_mode=0644",
+            recorded_text.as_str(),
+            observed_text.as_str(),
             ".opencode/hooks.json",
         ] {
             assert!(diagnostics.contains(expected), "{args:?}: {report}");
@@ -1265,7 +1297,7 @@ fn cli_setup_and_doctor_report_recorded_and_observed_hook_permissions() {
         assert_eq!(files(&f.base), before, "{args:?}");
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o644
+            drifted
         );
     }
 }
