@@ -974,6 +974,11 @@ def probe_codex(binary, executable, args, root):
     project = os.path.join(root, "project")
     os.makedirs(project, exist_ok=True)
     prepare_dirs(root)
+    # The seeded pending write needs the fixture forge transport, as on the other
+    # hosts; the real gh has no credentials in the isolated home.
+    bindir = os.path.join(root, "bin")
+    os.makedirs(bindir, exist_ok=True)
+    fake_gh(bindir)
     fixture = None
     try:
         help_result = run_bounded([executable, "exec", "--help"], cwd=root, env=base_environment(root, root), timeout=20)
@@ -984,6 +989,7 @@ def probe_codex(binary, executable, args, root):
             return report
         git_fixture(root, project)
         setup = setup_project(binary, "codex", project, root)
+        setup["env"]["PATH"] = bindir + os.pathsep + setup["env"]["PATH"]
         report["evidence"]["setup_assets"] = setup["assets"]
         hooks_written = Path(project, ".codex", "hooks.json").is_file()
         env = setup["env"]

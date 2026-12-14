@@ -11,7 +11,7 @@ description: SpecGit 是装在 PATH 上的用户级 `specgit` CLI（Rust 原生 
 - checkpoint 是当前分支/worktree 所选 Issue 的本地记录，存放在 Git 私有目录。原生 Git guard 在 commit/push 时检查它和 `Issue: #N` trailer。
 - 先读项目 AGENTS.md、用户目标和本地 `.specgit.yaml`。规格和进度写在 Issue；验证和评审链接放在 PR/MR 讨论里。不在步骤 Issue 或其他任务系统里重复证据。
 - GitHub/GitLab 负责 CI、平台评审、分支保护、实际合并和常规 Issue 关闭。
-- SpecGit 生成的本地资产（`.specgit.yaml` 和生成的 `specgit-native` Skill）必须保持 untracked：不要 `git add -f`，不要提交其新增或修改；原生 Git guard 会拒绝这类暂存。历史遗留的已跟踪副本用授权的 `git rm --cached <path>` 清理，工作区文件保留。
+- SpecGit 生成的本地资产（`.specgit.yaml` 和生成的 `specgit-native` Skill）必须保持 untracked：不要 `git add -f`，不要提交其新增或修改；已安装的原生 Git guard 会拒绝这类暂存。历史遗留的已跟踪副本用授权的 `git rm --cached <path>` 清理，工作区文件保留。
 
 ## 命令速查
 
@@ -119,7 +119,7 @@ commit/push 前，用 `issue --inspect` 查找重复的 WHY，并用 `issue` 选
 在当前任务内，用已认证的原生 gh/glab 查找重复 WHY，创建或认领包含 Why / Scope / Approach / Acceptance 的完整 Issue，并回读其原生 ID 和正文。可行时用该精确 ID 恢复 SpecGit。
 仅当同一缺陷仍阻碍其关联修复时，才可使用有记录的单任务本地 checkpoint 例外；修复后恢复正常检查。不得全局禁用 guard，也不得绕过任务范围、平台保护、必需验证或原生交付回读。
 
-每个提交都为所选 Issue 带 `Issue: #N` trailer（`git commit --trailer "Issue: #12"` 或消息最后一行）；pre-push 拒绝缺少 trailer 的新提交。不得使用 `--no-verify`。
+每个提交都为所选 Issue 带 `Issue: #N` trailer（`git commit --trailer "Issue: #12"` 或消息最后一行）；已安装 guard 时，pre-push 拒绝缺少 trailer 的新提交。不得使用 `--no-verify`。
 一次交付可选多个 Issue：`issue <ID> <ID>...`；在同一分支再运行 `issue <ID>` 是追加。pre-push 报告提交只指向未选 Issue 时，属于本次交付就追加选择并保留 trailer；否则修正写错的 trailer 或把提交移到各自的交付。汇聚多个分支的工作时，在新 worktree 建汇总分支并一次选齐，不删除或改名原分支。
 一旦 `pr --status`/`watch` 确认记录的请求已合并，checkpoint 即已交付：更新目标分支，然后用 `issue <标题或 ID> --branch <name>` 开始下一项。
 
