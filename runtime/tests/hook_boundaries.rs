@@ -18,12 +18,13 @@ fn hook(f: &delivery::Fixture, event: &str, payload: Value) -> std::process::Out
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(&serde_json::to_vec(&payload).unwrap())
-        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // Legacy callbacks return without reading stdin, so the child can exit
+    // before this write. Only that broken pipe is expected.
+    if let Err(error) = stdin.write_all(&serde_json::to_vec(&payload).unwrap()) {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
+    }
+    drop(stdin);
     child.wait_with_output().unwrap()
 }
 
