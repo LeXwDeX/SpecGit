@@ -1056,12 +1056,9 @@ impl AssetStore {
                         }))
                         || entry.after_permissions.as_ref().is_some_and(|recorded| {
                             recorded.agrees(&observed, tracked)
-                                    // A missing file is recreated either private or with the
-                                    // shared mode; the record must match one of the two.
-                                    || (asset.bytes.is_none()
-                                        && shared_mode().is_some_and(|mode| {
-                                            *recorded == PermissionRecord::after(true, Some(&mode))
-                                        }))
+                                // A missing file is recreated with whatever the current
+                                // umask gives, so any ordinary non-executable record fits.
+                                || (asset.bytes.is_none() && recorded.is_shared_form())
                         })
                     {
                         matched = true;
@@ -1978,7 +1975,9 @@ struct PermissionRecord {
 impl PermissionRecord {
     /// Exact equality, except that a Git-tracked file only has to agree on what
     /// Git can represent: any executable bit and the read-only state. Checkout
-    /// rewrites the other mode bits, which says nothing about the content.
+    /// rewrites the other mode bits (group write under umask 002), which says
+    /// nothing about the content. It never makes a file world-writable, so the
+    /// observed mode may not carry an other-write bit the record lacks.
     fn agrees(&self, observed: &Self, tracked: bool) -> bool {
         if self == observed {
             return true;
@@ -1988,8 +1987,19 @@ impl PermissionRecord {
             && self.readonly == observed.readonly
             && matches!(
                 (self.unix_mode, observed.unix_mode),
-                (Some(recorded), Some(current)) if (recorded & 0o111 != 0) == (current & 0o111 != 0)
+                (Some(recorded), Some(current))
+                    if (recorded & 0o111 != 0) == (current & 0o111 != 0)
+                        && current & 0o002 <= recorded & 0o002
             )
+    }
+    /// The shape of a mode an ordinary new file gets under some umask: writable,
+    /// owner read-write, no executable bit and nothing beyond 0666.
+    fn is_shared_form(&self) -> bool {
+        cfg!(unix)
+            && self.readonly == Some(false)
+            && self.unix_mode.is_some_and(|mode| {
+                mode & 0o111 == 0 && mode & 0o600 == 0o600 && mode & !0o666 == 0
+            })
     }
     fn description(&self) -> String {
         let readonly = self

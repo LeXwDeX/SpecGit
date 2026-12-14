@@ -245,13 +245,14 @@ fn tracked_assets_rewritten_by_git_keep_ownership() {
 
 #[test]
 fn tracked_assets_still_conflict_on_content_or_executable_bit_changes() {
-    for what in ["executable bit", "content", "readonly"] {
+    for what in ["executable bit", "content", "readonly", "world writable"] {
         let project = Project::new();
         assert_eq!(project.install("077")["exit"], 0);
         project.commit_and_rewrite(&COMMITTED, "022");
         match what {
             "executable bit" => project.set_mode(".claude/settings.json", 0o755),
             "readonly" => project.set_mode(".claude/settings.json", 0o444),
+            "world writable" => project.set_mode(".claude/settings.json", 0o666),
             _ => {
                 // Mode drift alone is tolerated; a changed managed command is not.
                 let path = project.root.join(".claude/settings.json");
@@ -300,4 +301,89 @@ fn untracked_assets_and_private_state_stay_exact() {
         diagnostics(&preview).contains("ownership_conflict"),
         "{preview}"
     );
+}
+
+#[test]
+fn tracked_assets_tolerate_group_write_but_not_world_write() {
+    let project = Project::new();
+    assert_eq!(project.install("077")["exit"], 0);
+    project.commit_and_rewrite(&COMMITTED, "022");
+    // A checkout under umask 002 gives 0664.
+    project.set_mode(".claude/settings.json", 0o664);
+    let ok = project.cli("022", &["remove"]);
+    assert_eq!(ok["status"], "prepared", "{ok}");
+    project.set_mode(".claude/settings.json", 0o666);
+    let conflict = project.cli("022", &["remove"]);
+    assert_eq!(conflict["exit"], 3, "{conflict}");
+    assert!(
+        diagnostics(&conflict).contains("ownership_conflict"),
+        "{conflict}"
+    );
+}
+
+const SKILL: &str = ".agents/skills/specgit-native/SKILL.md";
+
+#[test]
+fn a_deleted_asset_is_restored_after_the_umask_changed() {
+    let project = Project::new();
+    assert_eq!(project.install("022")["exit"], 0);
+    assert_eq!(project.mode(SKILL), 0o644);
+    fs::remove_file(project.root.join(SKILL)).unwrap();
+    // The record says 0644, but this process now creates files as 0600.
+    let report = project.install("077");
+    assert_eq!(report["exit"], 0, "{report}");
+    assert!(
+        !diagnostics(&report).contains("ownership_conflict"),
+        "{report}"
+    );
+    assert_eq!(project.mode(SKILL), 0o600);
+
+    fs::remove_file(project.root.join(SKILL)).unwrap();
+    let again = project.install("002");
+    assert_eq!(again["exit"], 0, "{again}");
+    assert!(project.root.join(SKILL).exists(), "{again}");
+    assert_eq!(project.mode(SKILL), 0o664);
+}
+
+#[test]
+fn a_deleted_asset_whose_record_is_not_a_shared_mode_is_not_restored() {
+    // 0o664 is a shared form: the same rewrite is accepted, so the refusals
+    // below come from the recorded mode and not from the edited journal.
+    for tampered in [0o664_u64, 0o755, 0o444, 0o1666] {
+        let project = Project::new();
+        assert_eq!(project.install("022")["exit"], 0);
+        let skill = project.root.join(SKILL);
+        // Rewrite what every transaction recorded for the skill.
+        let mut journals = Vec::new();
+        journal_paths(&project.private(), &mut journals);
+        for path in journals {
+            let mut journal: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let mut changed = false;
+            for entry in journal["entries"].as_array_mut().unwrap() {
+                if entry["path"] == skill.to_string_lossy().as_ref() {
+                    entry["after_permissions"]["unix_mode"] = tampered.into();
+                    if tampered == 0o444 {
+                        entry["after_permissions"]["readonly"] = true.into();
+                    }
+                    changed = true;
+                }
+            }
+            if changed {
+                fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
+            }
+        }
+        fs::remove_file(&skill).unwrap();
+        let report = project.install("022");
+        if tampered == 0o664 {
+            assert_eq!(report["exit"], 0, "{report}");
+            assert!(skill.exists());
+            continue;
+        }
+        assert_eq!(report["exit"], 3, "{tampered:o}: {report}");
+        assert!(
+            diagnostics(&report).contains("ownership_conflict"),
+            "{tampered:o}: {report}"
+        );
+        assert!(!skill.exists());
+    }
 }
