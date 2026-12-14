@@ -363,7 +363,8 @@ def hook_ran(events, name):
 
 
 def no_session_rules(text):
-    return SESSION_RULE not in text and SESSION_MARKER not in text
+    """An observed model request carries no retired SessionStart rules; no request proves nothing."""
+    return bool(text) and SESSION_RULE not in text and SESSION_MARKER not in text
 
 
 class BoundedHandler(http.server.BaseHTTPRequestHandler):
@@ -1041,6 +1042,12 @@ def probe_codex(binary, executable, args, root):
             report["checks"]["session_start"] = checked(PASS, "SessionStart hook ran and only its recovery text reached the model request")
             report["checks"]["pretool_context"] = checked(NOT_CHECKED, "this probe does not drive a tool call for Codex")
             report["hooks_supported"] = True
+        elif hooks_written and not seed_ok:
+            # Without seeded recovery text SessionStart is silent by design, so
+            # this is a probe failure, not a host trust gap.
+            report["checks"]["session_start"] = checked(FAIL, "pending write was not seeded: " + seed_detail)
+            report["checks"]["pretool_context"] = checked(NOT_CHECKED, "this probe does not drive a tool call for Codex")
+            report["hooks_supported"] = hooks_written
         else:
             report["checks"]["session_start"] = checked(
                 NOT_CHECKED,
@@ -1082,7 +1089,7 @@ def self_test():
             raise RuntimeError("hook summary did not accept successful non-empty runs")
         if not hook_ran({"SessionStart": [{"exit": 0, "stdout": 0}]}, "SessionStart"):
             raise RuntimeError("a silent successful SessionStart run was not accepted")
-        if no_session_rules(SESSION_RULE) or not no_session_rules("recovery only"):
+        if no_session_rules(SESSION_RULE) or no_session_rules("") or not no_session_rules("recovery only"):
             raise RuntimeError("retired SessionStart rule markers were not detected")
         report = host_report("fixture")
         report["checks"]["skill"] = checked(PASS, "fixture")

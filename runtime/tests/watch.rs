@@ -2388,6 +2388,7 @@ fn hook_output(f: &delivery::Fixture, event: &str, observe: bool) -> Value {
         .command(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let payload = json!({"session_id":"session-a","hook_event_name":event,"cwd":f.root,"tool_name":"Bash","tool_input":{"command":"git add --dry-run .specgit.yaml"}});
@@ -2407,6 +2408,12 @@ fn hook_output(f: &delivery::Fixture, event: &str, observe: bool) -> Value {
     }
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
+    // A silent hook must be a quiet success, not a swallowed diagnostic.
+    assert!(
+        out.stderr.is_empty(),
+        "{event}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     if out.stdout.is_empty() {
         Value::Null
     } else {
