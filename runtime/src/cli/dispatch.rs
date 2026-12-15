@@ -64,6 +64,7 @@ pub(super) async fn run(command: Commands, process: Process, cwd: PathBuf) -> Re
             dry_run,
             rollback,
             claim_root,
+            forget_missing,
             expect,
         } => {
             if catalog {
@@ -76,6 +77,14 @@ pub(super) async fn run(command: Commands, process: Process, cwd: PathBuf) -> Re
                         expect,
                         rollback,
                     },
+                    process,
+                    &cwd,
+                )
+                .await;
+            }
+            if forget_missing {
+                return specgit::setup::forget::run(
+                    specgit::setup::forget::ForgetOptions { dry_run, expect },
                     process,
                     &cwd,
                 )

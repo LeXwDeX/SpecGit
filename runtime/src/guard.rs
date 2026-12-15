@@ -1855,6 +1855,153 @@ pub(crate) fn rebased_receipts(
     Ok((changes, dependencies))
 }
 
+/// The setup-owned Git guard receipt as seen by an explicit request to forget
+/// hooks that are no longer on disk. Reading only: the caller decides whether to
+/// delete `receipt` and pins `dependencies` against concurrent edits.
+pub(crate) struct ForgetGuard {
+    pub(crate) receipt: Snapshot,
+    pub(crate) path: PathBuf,
+    /// The inspected hook files, including absent ones.
+    pub(crate) dependencies: Vec<Change>,
+    /// One record per stage for the preview.
+    pub(crate) stages: Vec<Value>,
+    /// Both stages are absent or carry no SpecGit content, so the receipt
+    /// describes nothing that exists.
+    pub(crate) abandonable: bool,
+    /// Both stages still hold their recorded managed block exactly once.
+    pub(crate) intact: bool,
+    /// Why the receipt cannot be abandoned, for every stage that prevents it.
+    pub(crate) blockers: Vec<String>,
+}
+
+/// Classify the setup guard receipt of a standalone checkout. `None` means no
+/// setup receipt exists. A stage counts as gone only when its file is absent or
+/// holds no `specgit-v2:` marker and no `guard --stage` invocation, which is
+/// strictly wider than the orphan check `health_plan` makes; a receipt is
+/// abandoned only when both stages are gone, at the effective hooks path.
+pub(crate) fn forget_missing(
+    private: &Path,
+    hook_root: &Path,
+) -> Result<Option<ForgetGuard>, Diagnostic> {
+    let path = private.join("setup-guard-hooks.json");
+    let receipt = Snapshot::read(&path)?;
+    let Some(bytes) = &receipt.bytes else {
+        return Ok(None);
+    };
+    let independent = Snapshot::read(&private.join("guard-hooks.json"))?;
+    let mut guard = ForgetGuard {
+        receipt: receipt.clone(),
+        path,
+        dependencies: vec![read_dependency(&private.join("guard-hooks.json"))?],
+        stages: Vec::new(),
+        abandonable: false,
+        intact: false,
+        blockers: Vec::new(),
+    };
+    if independent.bytes.is_some() {
+        guard.blockers.push(
+            "An independent Git guard receipt also exists beside the setup guard receipt."
+                .to_owned(),
+        );
+    }
+    let parsed = crate::input::json(bytes, 1_048_576, 16)
+        .ok()
+        .and_then(|value| serde_json::from_value::<Receipt>(value).ok())
+        .filter(|receipt| valid_receipt(receipt) && complete_inventory(receipt));
+    let Some(parsed) = parsed else {
+        guard.blockers.push(
+            "The setup Git guard receipt is malformed or does not list exactly the pre-commit and pre-push hooks."
+                .to_owned(),
+        );
+        return Ok(Some(guard));
+    };
+    let mut gone = 0;
+    let mut kept = 0;
+    for (stage, hook) in &parsed.hooks {
+        let expected = hook_root.join(stage);
+        if hook.path != expected {
+            guard.blockers.push(format!(
+                "The recorded Git {stage} hook {} is not the effective hooks path of this checkout {}.",
+                hook.path.display(),
+                expected.display()
+            ));
+            guard
+                .stages
+                .push(json!({"stage":stage,"path":hook.path,"state":"other_hooks_path"}));
+            continue;
+        }
+        let current = match Snapshot::read(&expected) {
+            Ok(current) => current,
+            Err(cause) => {
+                guard.blockers.push(format!(
+                    "The Git {stage} hook cannot be read safely: {}: {}",
+                    expected.display(),
+                    cause.message
+                ));
+                guard
+                    .stages
+                    .push(json!({"stage":stage,"path":expected,"state":"unreadable"}));
+                continue;
+            }
+        };
+        guard.dependencies.push(Change {
+            path: expected.clone(),
+            before: current.clone(),
+            after: current.bytes.clone(),
+            permissions: current.permissions.clone(),
+        });
+        let state = match current.bytes.as_deref() {
+            None => {
+                gone += 1;
+                "missing"
+            }
+            Some(contents) => match std::str::from_utf8(contents) {
+                Err(_) => {
+                    guard.blockers.push(format!(
+                        "The Git {stage} hook is not UTF-8, so its content cannot be shown to hold no guard: {}.",
+                        expected.display()
+                    ));
+                    "not_utf8"
+                }
+                Ok(text) => {
+                    let block_count = contents
+                        .windows(hook.block.len().max(1))
+                        .filter(|part| *part == hook.block.as_bytes())
+                        .count();
+                    if valid_block(stage, &hook.block) && block_count == 1 {
+                        kept += 1;
+                        "intact"
+                    } else if text.contains("specgit-v2:") || text.contains("guard --stage") {
+                        guard.blockers.push(format!(
+                            "The Git {stage} hook still carries SpecGit guard content that differs from the receipt: {}.",
+                            expected.display()
+                        ));
+                        "edited"
+                    } else {
+                        gone += 1;
+                        "no_guard_content"
+                    }
+                }
+            },
+        };
+        guard.stages.push(json!({
+            "stage": stage,
+            "path": expected,
+            "state": state,
+            "sha256": current.digest(),
+        }));
+    }
+    guard.abandonable = gone == 2 && guard.blockers.is_empty();
+    guard.intact = kept == 2 && guard.blockers.is_empty();
+    if !guard.abandonable && !guard.intact && guard.blockers.is_empty() {
+        guard.blockers.push(
+            "Only one Git guard hook is gone; the pre-commit and pre-push records are abandoned together or not at all."
+                .to_owned(),
+        );
+    }
+    Ok(Some(guard))
+}
+
 fn valid_block(stage: &str, block: &str) -> bool {
     block.starts_with(&format!("# >>> specgit-v2:{stage}:start >>>\n"))
         && block.ends_with(&format!("# <<< specgit-v2:{stage}:end <<<\n"))

@@ -16,6 +16,7 @@ use std::{
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod catalog;
 pub mod claim;
+pub mod forget;
 pub mod permissions;
 pub mod project;
 
