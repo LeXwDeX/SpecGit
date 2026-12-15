@@ -76,7 +76,7 @@ pub(super) enum Commands {
     /// Discover integration capabilities, or install shared project guidance and preserve recorded integrations.
     Setup {
         /// List offline installation capabilities without reading a project, probing hosts or writing files.
-        #[arg(long, conflicts_with_all = ["agent", "opencode_claude_hooks", "hook_purpose", "remove_hook_purpose", "opencode_async_rewake", "uninstall", "dry_run", "rollback", "readonly_permissions", "remove_readonly_permissions"])]
+        #[arg(long, conflicts_with_all = ["agent", "opencode_claude_hooks", "hook_purpose", "remove_hook_purpose", "opencode_async_rewake", "uninstall", "dry_run", "rollback", "readonly_permissions", "remove_readonly_permissions", "claim_root", "expect"])]
         catalog: bool,
         /// Project is the only supported scope, permanently; the shared CLI is installed separately.
         #[arg(long, value_enum, default_value = "project")]
@@ -108,6 +108,12 @@ pub(super) enum Commands {
         dry_run: bool,
         #[arg(long)]
         rollback: Option<String>,
+        /// Claim a project integration whose receipt records another root, such as a verified copy of the repository. Preview with --dry-run, apply with --expect <preview_sha256>, undo with --rollback <transaction>; default init, setup and doctor still refuse.
+        #[arg(long, conflicts_with_all = ["agent", "opencode_claude_hooks", "hook_purpose", "remove_hook_purpose", "opencode_async_rewake", "uninstall", "readonly_permissions", "remove_readonly_permissions"])]
+        claim_root: bool,
+        /// The reviewed preview_sha256 that authorizes writing a root claim.
+        #[arg(long, requires = "claim_root", conflicts_with_all = ["dry_run", "rollback"])]
+        expect: Option<String>,
     },
     /// Native host adapter: event JSON framing, not the ordinary --json report protocol.
     Hook {

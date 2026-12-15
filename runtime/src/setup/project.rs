@@ -59,9 +59,7 @@ fn read(root: &Path, private: &Path) -> Result<(Snapshot, ProjectReceipt), Diagn
         assets::safe_path(&r.root)?;
         assets::safe_path(root)?;
         if !crate::project::same_root(&r.root, root)? {
-            return Err(conflict(
-                "The project integration receipt belongs to another root.",
-            ));
+            return Err(Diagnostic::receipt_root_conflict(&r.root, root));
         }
         // The receipt records the root spelling used at installation. Git may
         // later return the same Windows directory without its extended prefix.

@@ -99,6 +99,34 @@ pub(crate) struct ProjectReceipt {
     pub(crate) readonly_permissions: BTreeMap<String, ReadonlyPermissionRegistration>,
 }
 
+impl ProjectReceipt {
+    /// Re-anchor every absolute path derived from the recorded root. `map` returns
+    /// `None` for a path outside it, which refuses the whole receipt. The caller
+    /// serializes and decodes the result so the structural invariants still hold.
+    pub(crate) fn rebase(
+        &mut self,
+        map: impl Fn(&std::path::Path) -> Option<PathBuf>,
+    ) -> Result<(), Diagnostic> {
+        let outside = || conflict("The project integration receipt names a path outside its root.");
+        if self.shared_root.is_some() {
+            return Err(conflict(
+                "A project integration receipt with a shared root cannot be claimed.",
+            ));
+        }
+        self.root = map(&self.root).ok_or_else(outside)?;
+        for registration in self.instructions.values_mut() {
+            registration.root = map(&registration.root).ok_or_else(outside)?;
+        }
+        for registration in self.hooks.values_mut() {
+            registration.settings = map(&registration.settings).ok_or_else(outside)?;
+        }
+        for registration in self.readonly_permissions.values_mut() {
+            registration.settings = map(&registration.settings).ok_or_else(outside)?;
+        }
+        Ok(())
+    }
+}
+
 /// A rule is only the exact `Bash(specgit <argv> *)` shape this runtime writes.
 /// Layer 0 cannot know the current rule set; it rejects anything that could be
 /// re-pointed at another executable or inject another shell command. The argv

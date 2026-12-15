@@ -63,9 +63,23 @@ pub(super) async fn run(command: Commands, process: Process, cwd: PathBuf) -> Re
             uninstall,
             dry_run,
             rollback,
+            claim_root,
+            expect,
         } => {
             if catalog {
                 return specgit::setup::catalog::report();
+            }
+            if claim_root {
+                return specgit::setup::claim::run(
+                    specgit::setup::claim::ClaimOptions {
+                        dry_run,
+                        expect,
+                        rollback,
+                    },
+                    process,
+                    &cwd,
+                )
+                .await;
             }
             specgit::setup::project::run_with_hook_removals(
                 specgit::setup::project::Options {

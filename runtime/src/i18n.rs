@@ -8,6 +8,13 @@ pub fn diagnostic(d: &mut Diagnostic, language: Language) {
     if language != Language::Zh {
         return;
     }
+    if let Some((recorded, current)) = d.receipt_root_conflict_roots() {
+        d.message = format!(
+            "项目集成收据记录的根目录与当前不一致：记录为 {recorded:?}，当前为 {current:?}。"
+        );
+        d.remedy = "未修改任何文件。若当前目录确为所记录项目的完整副本，先运行 `specgit setup --claim-root --dry-run` 预览认领，再用 `specgit setup --claim-root --expect <preview_sha256>` 应用；否则请保留收据和文件。".into();
+        return;
+    }
     let (message, remedy) = match d.code {
         Code::InvalidInput | Code::InputLimit => (
             "输入不符合命令或配置约束。",

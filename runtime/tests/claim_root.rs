@@ -1,0 +1,558 @@
+#![cfg(feature = "test-fixtures")]
+//! Real-scenario regression for an explicit receipt-root claim (issue 999):
+//! a fully initialized repository is copied, with its `.git`, to another
+//! directory. The copy must keep refusing by default, and may only be claimed
+//! through a previewed, digest-bound, rollbackable transaction.
+#[path = "support/executable.rs"]
+mod executable;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+struct Pair {
+    _temp: tempfile::TempDir,
+    original: PathBuf,
+    copy: PathBuf,
+    state: PathBuf,
+    bin: PathBuf,
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    assert!(
+        Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success(),
+        "git {args:?}"
+    );
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+impl Pair {
+    /// Directory A completes `init`; the whole repository is then copied to B.
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let original = base.join("original");
+        fs::create_dir_all(&original).unwrap();
+        for args in [
+            vec!["init", "-b", "feature"],
+            vec!["config", "user.name", "Fixture"],
+            vec!["config", "user.email", "fixture@example.invalid"],
+            vec!["commit", "--allow-empty", "-m", "fixture"],
+            vec![
+                "remote",
+                "add",
+                "origin",
+                "https://forge.example/fixture/repo.git",
+            ],
+        ] {
+            git(&original, &args);
+        }
+        let state = base.join("api.json");
+        fs::write(&state,json!({"calls":[],"project":{"id":7,"full_name":"fixture/repo","path_with_namespace":"fixture/repo","default_branch":"preview","delete_branch_on_merge":false,"remove_source_branch_after_merge":false,"autoclose_referenced_issues":true,"unrelated":"keep"}}).to_string()).unwrap();
+        let bin = base.join("bin");
+        fs::create_dir(&bin).unwrap();
+        for name in ["gh", "glab"] {
+            fs::copy(
+                env!("CARGO_BIN_EXE_specgit-process-fixture"),
+                bin.join(if cfg!(windows) {
+                    format!("{name}.exe")
+                } else {
+                    name.into()
+                }),
+            )
+            .unwrap();
+        }
+        let pair = Self {
+            _temp: temp,
+            copy: base.join("copy"),
+            original,
+            state,
+            bin,
+        };
+        let init = pair.run(
+            &pair.original,
+            &["init", "--provider", "github", "--mirror-claude"],
+        );
+        assert_eq!(init["ok"], true, "{init}");
+        // Register hooks, the Git guard and read-only permission rules so the
+        // claim has every kind of recorded state to verify.
+        let hooks = pair.run(
+            &pair.original,
+            &[
+                "setup",
+                "--agent",
+                "generic",
+                "--agent",
+                "claude",
+                "--agent",
+                "codex",
+                "--hook-purpose",
+                "guard",
+                "--hook-purpose",
+                "context",
+            ],
+        );
+        assert_eq!(hooks["ok"], true, "{hooks}");
+        let permissions = pair.run(
+            &pair.original,
+            &["setup", "--agent", "claude", "--readonly-permissions"],
+        );
+        assert_eq!(permissions["ok"], true, "{permissions}");
+        // A manual edit outside the managed block must survive every step.
+        let guidance = pair.original.join("AGENTS.md");
+        let text = fs::read_to_string(&guidance).unwrap();
+        fs::write(&guidance, format!("# Team rules\nkeep me\n\n{text}")).unwrap();
+        copy_tree(&pair.original, &pair.copy);
+        pair
+    }
+
+    fn run(&self, dir: &Path, args: &[&str]) -> Value {
+        let mut selected = args.to_vec();
+        if args.first() == Some(&"init") {
+            selected.push("--manual-observe");
+        }
+        let mut paths = vec![self.bin.clone()];
+        paths.extend(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        ));
+        let out = executable::command()
+            .current_dir(dir)
+            .env("PATH", std::env::join_paths(paths).unwrap())
+            .env("SPECGIT_FIXTURE_API_FILE", &self.state)
+            .env(
+                "SPECGIT_FIXTURE_FORWARD_GIT",
+                specgit::process::resolve_executable("git").unwrap(),
+            )
+            .args(selected)
+            .arg("--json")
+            .output()
+            .unwrap();
+        let value: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|_| panic!("stdout={:?}, stderr={:?}", out.stdout, out.stderr));
+        assert_eq!(value["exit"].as_i64(), out.status.code().map(i64::from));
+        value
+    }
+
+    fn copy_run(&self, args: &[&str]) -> Value {
+        self.run(&self.copy, args)
+    }
+
+    fn preview(&self) -> String {
+        let report = self.copy_run(&["setup", "--claim-root", "--dry-run"]);
+        assert_eq!(report["ok"], true, "{report}");
+        assert_eq!(report["status"], "dry_run");
+        report["evidence"]["preview_sha256"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+}
+
+/// Every regular file under the checkout (including Git metadata), by content.
+fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                walk(base, &path, out);
+            } else {
+                out.insert(
+                    path.strip_prefix(base).unwrap().to_owned(),
+                    fs::read(&path).unwrap(),
+                );
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+fn first_code(report: &Value) -> &str {
+    report["diagnostics"][0]["code"].as_str().unwrap_or("")
+}
+
+fn assert_refused_unchanged(pair: &Pair, args: &[&str]) {
+    let before = tree(&pair.copy);
+    let report = pair.copy_run(args);
+    assert_eq!(report["ok"], false, "{report}");
+    assert_eq!(first_code(&report), "ownership_conflict", "{report}");
+    assert_eq!(before, tree(&pair.copy), "refusal must write nothing");
+}
+
+#[test]
+fn default_commands_keep_refusing_and_name_both_roots_and_the_next_step() {
+    let pair = Pair::new();
+    let recorded = pair.original.to_string_lossy().into_owned();
+    let current = pair.copy.to_string_lossy().into_owned();
+    let before = tree(&pair.copy);
+    for args in [
+        vec!["init", "--provider", "github", "--mirror-claude"],
+        vec!["setup", "--dry-run"],
+        vec!["doctor", "--offline"],
+    ] {
+        let report = pair.copy_run(&args);
+        assert_eq!(report["ok"], false, "{args:?}: {report}");
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        let conflict = diagnostics
+            .iter()
+            .find(|d| d["code"] == "ownership_conflict")
+            .unwrap_or_else(|| panic!("{args:?}: {report}"));
+        let text = format!("{} {}", conflict["message"], conflict["remedy"]);
+        let escape = |p: &str| serde_json::to_string(p).unwrap();
+        assert!(
+            conflict["message"]
+                .as_str()
+                .unwrap()
+                .contains(&escape(&recorded)),
+            "{text}"
+        );
+        assert!(
+            conflict["message"]
+                .as_str()
+                .unwrap()
+                .contains(&escape(&current)),
+            "{text}"
+        );
+        assert!(
+            conflict["remedy"]
+                .as_str()
+                .unwrap()
+                .contains("specgit setup --claim-root --dry-run"),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        before,
+        tree(&pair.copy),
+        "default refusal must write nothing"
+    );
+}
+
+#[test]
+fn chinese_diagnostic_carries_both_roots_and_the_next_step() {
+    let pair = Pair::new();
+    let report = pair.copy_run(&[
+        "init",
+        "--provider",
+        "github",
+        "--mirror-claude",
+        "--language",
+        "zh",
+    ]);
+    assert_eq!(report["ok"], false, "{report}");
+    let conflict = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["code"] == "ownership_conflict")
+        .unwrap();
+    let message = conflict["message"].as_str().unwrap();
+    assert!(message.contains("收据"), "{message}");
+    assert!(
+        message.contains(&serde_json::to_string(&*pair.original.to_string_lossy()).unwrap())
+            && message.contains(&serde_json::to_string(&*pair.copy.to_string_lossy()).unwrap()),
+        "{message}"
+    );
+    let remedy = conflict["remedy"].as_str().unwrap();
+    assert!(
+        remedy.contains("specgit setup --claim-root --dry-run"),
+        "{remedy}"
+    );
+    assert!(remedy.contains("--expect"), "{remedy}");
+}
+
+#[test]
+fn claim_requires_preview_and_exact_digest_then_init_and_doctor_succeed() {
+    let pair = Pair::new();
+    let before = tree(&pair.copy);
+
+    let bare = pair.copy_run(&["setup", "--claim-root"]);
+    assert_eq!(bare["ok"], false, "{bare}");
+    assert_eq!(before, tree(&pair.copy));
+
+    let sha = pair.preview();
+    assert_eq!(before, tree(&pair.copy), "dry-run must write nothing");
+    assert_eq!(sha, pair.preview(), "the preview is deterministic");
+
+    let wrong = pair.copy_run(&["setup", "--claim-root", "--expect", &"0".repeat(64)]);
+    assert_eq!(wrong["ok"], false, "{wrong}");
+    assert_eq!(first_code(&wrong), "concurrent_edit", "{wrong}");
+    assert_eq!(
+        before,
+        tree(&pair.copy),
+        "a stale digest must write nothing"
+    );
+
+    let claimed = pair.copy_run(&["setup", "--claim-root", "--expect", &sha]);
+    assert_eq!(claimed["ok"], true, "{claimed}");
+    assert_eq!(claimed["status"], "claimed");
+    assert_eq!(
+        claimed["evidence"]["recorded_root"].as_str().unwrap(),
+        pair.original.to_str().unwrap()
+    );
+    assert_eq!(
+        claimed["evidence"]["current_root"].as_str().unwrap(),
+        pair.copy.to_str().unwrap()
+    );
+
+    // The original checkout was never touched, and still passes.
+    let original_doctor = pair.run(&pair.original, &["doctor", "--offline"]);
+    assert_eq!(original_doctor["ok"], true, "{original_doctor}");
+
+    let doctor = pair.copy_run(&["doctor", "--offline"]);
+    assert_eq!(doctor["ok"], true, "{doctor}");
+    let setup = pair.copy_run(&["setup", "--dry-run"]);
+    assert_eq!(setup["ok"], true, "{setup}");
+    let init = pair.copy_run(&["init", "--provider", "github", "--mirror-claude"]);
+    assert_eq!(init["ok"], true, "{init}");
+
+    // Manual edits outside the managed block are preserved.
+    let guidance = fs::read_to_string(pair.copy.join("AGENTS.md")).unwrap();
+    assert!(
+        guidance.starts_with("# Team rules\nkeep me\n"),
+        "{guidance}"
+    );
+
+    // Nothing in the receipt, guard custody or journals names the old root.
+    let old = pair.original.to_string_lossy().into_owned();
+    for (path, bytes) in tree(&pair.copy.join(".git/specgit-v2")) {
+        if path.components().any(|c| c.as_os_str() == "transactions")
+            && path.file_name().is_some_and(|n| n != "journal.json")
+        {
+            continue; // backups preserve earlier bytes on purpose
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            !text.contains(&old),
+            "{} still names the old root",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn rollback_restores_the_unclaimed_state() {
+    let pair = Pair::new();
+    let before = tree(&pair.copy);
+    let sha = pair.preview();
+    let claimed = pair.copy_run(&["setup", "--claim-root", "--expect", &sha]);
+    assert_eq!(claimed["ok"], true, "{claimed}");
+    let transaction = claimed["evidence"]["transaction"]["transaction"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(before, tree(&pair.copy));
+
+    let rolled = pair.copy_run(&["setup", "--claim-root", "--rollback", &transaction]);
+    assert_eq!(rolled["ok"], true, "{rolled}");
+    assert_eq!(rolled["status"], "rolled_back");
+
+    // Every record returns to its pre-claim bytes; only the retired
+    // transaction directory remains as history.
+    let after = tree(&pair.copy);
+    for (path, bytes) in &before {
+        assert_eq!(
+            after.get(path),
+            Some(bytes),
+            "{} was not restored",
+            path.display()
+        );
+    }
+    let default = pair.copy_run(&["doctor", "--offline"]);
+    assert_eq!(default["ok"], false, "{default}");
+    assert!(
+        default["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "ownership_conflict")
+    );
+    // The same claim can be applied again.
+    let again = pair.copy_run(&["setup", "--claim-root", "--expect", &pair.preview()]);
+    assert_eq!(again["ok"], true, "{again}");
+}
+
+#[test]
+fn rollback_rejects_a_transaction_that_is_not_a_claim() {
+    let pair = Pair::new();
+    let journals = pair.copy.join(".git/specgit-v2/assets/transactions");
+    let id = fs::read_dir(journals)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .into_owned();
+    let report = pair.copy_run(&["setup", "--claim-root", "--rollback", &id]);
+    assert_eq!(report["ok"], false, "{report}");
+}
+
+#[test]
+fn unclaimed_receipt_that_matches_nothing_to_claim_is_refused() {
+    let pair = Pair::new();
+    let report = pair.run(&pair.original, &["setup", "--claim-root", "--dry-run"]);
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("nothing to claim"),
+        "{report}"
+    );
+}
+
+#[test]
+fn edited_managed_assets_are_refused_with_zero_writes() {
+    type Mutate = fn(&Path);
+    let cases: Vec<(&str, Mutate)> = vec![
+        ("skill", |root| {
+            let path = root.join(".agents/skills/specgit-native/SKILL.md");
+            let mut text = fs::read_to_string(&path).unwrap();
+            text.push_str("\nedited\n");
+            fs::write(path, text).unwrap();
+        }),
+        ("instruction block", |root| {
+            let path = root.join("AGENTS.md");
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(path, text.replace("## SpecGit 2", "## SpecGit 2 edited")).unwrap();
+        }),
+        ("host settings hook", |root| {
+            let path = root.join(".claude/settings.json");
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(path, text.replace("PreToolUse", "PreToolUseX")).unwrap();
+        }),
+        ("read-only permission rule", |root| {
+            let path = root.join(".claude/settings.json");
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.contains("specgit setup --dry-run"), "{text}");
+            fs::write(
+                path,
+                text.replace("specgit setup --dry-run", "specgit setup --dry-runx"),
+            )
+            .unwrap();
+        }),
+        ("git guard hook", |root| {
+            let path = root.join(".git/hooks/pre-commit");
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(path, text.replace("guard --stage", "guard --stagex")).unwrap();
+        }),
+        ("removed skill", |root| {
+            fs::remove_file(root.join(".claude/skills/specgit-native/SKILL.md")).unwrap();
+        }),
+        ("unrecognized state naming the old root", |root| {
+            let recorded =
+                fs::read_to_string(root.join(".git/specgit-v2/agent-assets/ownership.json"))
+                    .unwrap();
+            let old: Value = serde_json::from_str(&recorded).unwrap();
+            fs::write(
+                root.join(".git/specgit-v2/unknown-state.json"),
+                json!({"root": old["root"]}).to_string(),
+            )
+            .unwrap();
+        }),
+    ];
+    for (name, mutate) in cases {
+        let pair = Pair::new();
+        let sha = pair.preview();
+        mutate(&pair.copy);
+        let before = tree(&pair.copy);
+        let preview = pair.copy_run(&["setup", "--claim-root", "--dry-run"]);
+        assert_eq!(preview["ok"], false, "{name}: {preview}");
+        assert_eq!(
+            first_code(&preview),
+            "ownership_conflict",
+            "{name}: {preview}"
+        );
+        let apply = pair.copy_run(&["setup", "--claim-root", "--expect", &sha]);
+        assert_eq!(apply["ok"], false, "{name}: {apply}");
+        assert_eq!(
+            before,
+            tree(&pair.copy),
+            "{name}: refusal must write nothing"
+        );
+        // Default refusal is unchanged too.
+        let doctor = pair.copy_run(&["doctor", "--offline"]);
+        assert_eq!(doctor["ok"], false, "{name}");
+    }
+}
+
+#[test]
+fn an_interrupted_transaction_blocks_the_claim() {
+    let pair = Pair::new();
+    let transactions = pair.copy.join(".git/specgit-v2/assets/transactions");
+    let journal = fs::read_dir(&transactions)
+        .unwrap()
+        .map(|e| e.unwrap().path().join("journal.json"))
+        .next()
+        .unwrap();
+    let text = fs::read_to_string(&journal).unwrap();
+    let mut value: Value = serde_json::from_str(&text).unwrap();
+    value["state"] = json!("prepared");
+    fs::write(&journal, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    assert_refused_unchanged(&pair, &["setup", "--claim-root", "--dry-run"]);
+}
+
+#[test]
+fn a_linked_worktree_is_not_claimable() {
+    let pair = Pair::new();
+    let linked = pair.copy.parent().unwrap().join("linked");
+    git(
+        &pair.copy,
+        &["worktree", "add", "-b", "other", linked.to_str().unwrap()],
+    );
+    let report = pair.run(&linked, &["setup", "--claim-root", "--dry-run"]);
+    assert_eq!(report["ok"], false, "{report}");
+}
+
+#[test]
+fn claim_flags_do_not_combine_with_other_modes() {
+    let pair = Pair::new();
+    let before = tree(&pair.copy);
+    for args in [
+        vec!["setup", "--claim-root", "--uninstall"],
+        vec!["setup", "--claim-root", "--agent", "claude"],
+        vec!["setup", "--claim-root", "--dry-run", "--expect", "abc"],
+        vec!["setup", "--expect", "abc"],
+        vec![
+            "setup",
+            "--claim-root",
+            "--expect",
+            "abc",
+            "--rollback",
+            "tx-x",
+        ],
+    ] {
+        let out = executable::command()
+            .current_dir(&pair.copy)
+            .args(&args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{args:?}");
+    }
+    assert_eq!(before, tree(&pair.copy));
+}

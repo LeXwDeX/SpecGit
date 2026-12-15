@@ -1609,6 +1609,68 @@ fn read_dependency(path: &Path) -> Result<Change, Diagnostic> {
         permissions: snapshot.permissions,
     })
 }
+/// Re-anchor the hook receipts of a verified copy. Each recorded hook path
+/// moves from the recorded root to the current one, and the current hook file
+/// must still contain the recorded managed block exactly once. A hook outside
+/// the recorded root (an external hooks directory) is never re-anchored.
+pub(crate) fn rebased_receipts(
+    private: &Path,
+    recorded: &Path,
+    current: &Path,
+) -> Result<Vec<Change>, Diagnostic> {
+    let refuse = |message: &str| {
+        Diagnostic::new(
+            Code::OwnershipConflict,
+            "git_guard",
+            message,
+            "Keep the hooks and receipts as they are; restore the recorded managed hook blocks in this checkout, then preview the claim again.",
+        )
+    };
+    let mut changes = Vec::new();
+    for name in ["setup-guard-hooks.json", "guard-hooks.json"] {
+        let path = private.join(name);
+        let snapshot = Snapshot::read(&path)?;
+        let Some(bytes) = &snapshot.bytes else {
+            continue;
+        };
+        let mut receipt: Receipt =
+            serde_json::from_value(crate::input::json(bytes, 1_048_576, 16)?)
+                .map_err(|_| refuse("The recorded Git guard receipt is malformed."))?;
+        if !valid_receipt(&receipt) {
+            return Err(refuse("The recorded Git guard receipt is unsupported."));
+        }
+        for (stage, hook) in &mut receipt.hooks {
+            let moved = assets::rebase_path(&hook.path, recorded, current).ok_or_else(|| {
+                refuse("A recorded Git hook lies outside the recorded project root.")
+            })?;
+            let current_hook = Snapshot::read(&moved)?;
+            let present = current_hook.bytes.as_deref().is_some_and(|contents| {
+                valid_block(stage, &hook.block)
+                    && contents
+                        .windows(hook.block.len())
+                        .filter(|part| *part == hook.block.as_bytes())
+                        .count()
+                        == 1
+            });
+            if !present {
+                return Err(refuse(
+                    "A recorded Git hook no longer contains its managed block exactly once.",
+                ));
+            }
+            hook.path = moved;
+        }
+        let after = serde_json::to_vec_pretty(&receipt)
+            .map_err(|_| Diagnostic::input("The Git guard receipt cannot be represented."))?;
+        changes.push(Change {
+            path,
+            permissions: snapshot.permissions.clone(),
+            before: snapshot,
+            after: Some(after),
+        });
+    }
+    Ok(changes)
+}
+
 fn valid_block(stage: &str, block: &str) -> bool {
     block.starts_with(&format!("# >>> specgit-v2:{stage}:start >>>\n"))
         && block.ends_with(&format!("# <<< specgit-v2:{stage}:end <<<\n"))
