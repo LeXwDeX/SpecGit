@@ -1015,6 +1015,12 @@ fn forgetting_older_host_hooks_keeps_the_guard_purpose_of_an_intact_git_guard() 
 /// written through a real ownership transaction, as doctor verifies the
 /// journal as well as the receipt bytes, and the result must be healthy.
 fn downgrade_receipt(pair: &Pair, dir: &Path, version: u64) {
+    downgrade_receipt_with(pair, dir, version, |_| {});
+}
+
+/// `downgrade_receipt` that lets the caller reshape the older record before it
+/// is written, for states only an older writer could leave behind.
+fn downgrade_receipt_with(pair: &Pair, dir: &Path, version: u64, edit: impl FnOnce(&mut Value)) {
     let private = dir.join(".git/specgit-v2/agent-assets");
     let path = private.join("ownership.json");
     let mut value = read_json(&path);
@@ -1025,6 +1031,7 @@ fn downgrade_receipt(pair: &Pair, dir: &Path, version: u64) {
     if version < 3 {
         object.remove("generation");
     }
+    edit(&mut value);
     specgit::assets::AssetStore::lock(
         &private,
         &[dir.to_path_buf(), private.clone()],
@@ -1038,6 +1045,109 @@ fn downgrade_receipt(pair: &Pair, dir: &Path, version: u64) {
     .unwrap();
     let healthy = pair.run(dir, &["doctor", "--offline"]);
     assert_eq!(healthy["ok"], true, "v{version}: {healthy}");
+}
+
+/// Leave the Codex registration with only the named events, in the receipt and
+/// in its settings file, the way an older writer left a host that never asked
+/// for session context. `observe` events carry the `--observe` marker.
+fn trim_codex(value: &mut Value, dir: &Path, keep: &[(&str, bool)]) {
+    let entries = &mut value["hooks"]["codex"]["entries"];
+    let mut kept = serde_json::Map::new();
+    let mut file = serde_json::Map::new();
+    for (event, observe) in keep {
+        let suffix = if *observe { " --observe" } else { "" };
+        let command = format!("'/opt/specgit/specgit' hook --event {event}{suffix}");
+        let entry = json!({"matcher": "*", "hooks": [{"type": "command", "command": command, "timeout": 5}]});
+        kept.insert((*event).to_owned(), entry.clone());
+        file.insert((*event).to_owned(), json!([entry]));
+    }
+    *entries = Value::Object(kept);
+    value["hooks"]["codex"]["created_event_keys"] =
+        json!(keep.iter().map(|k| k.0).collect::<Vec<_>>());
+    fs::write(
+        dir.join(".codex/hooks.json"),
+        serde_json::to_vec_pretty(&json!({"hooks": file})).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_older_receipt_whose_kept_host_lacks_session_context_is_refused_in_the_preview() {
+    for (version, keep, purpose) in [
+        (3, vec![("PreToolUse", false)], "guard"),
+        (2, vec![("PreToolUse", false)], "guard"),
+        (3, vec![("Stop", true)], "observe"),
+        (
+            3,
+            vec![("PreToolUse", false), ("Stop", true)],
+            "guard, observe",
+        ),
+    ] {
+        let name = format!("v{version} {keep:?}");
+        let pair = Pair::with_claude_md();
+        let dir = pair.original.clone();
+        downgrade_receipt_with(&pair, &dir, version, |value| {
+            trim_codex(value, &dir, &keep);
+        });
+        // Claude's registration is cleaned by hand; Codex stays registered.
+        fs::write(dir.join(".claude/settings.json"), "{\"theme\": \"dark\"}\n").unwrap();
+        let before = tree(&dir);
+        let preview = pair.forget_preview(&dir);
+        assert_eq!(preview["ok"], false, "{name}: {preview}");
+        assert_eq!(
+            first_code(&preview),
+            "ownership_conflict",
+            "{name}: {preview}"
+        );
+        let diagnostic = &preview["diagnostics"][0];
+        let message = diagnostic["message"].as_str().unwrap();
+        assert!(
+            message.contains("codex"),
+            "{name}: names the host: {message}"
+        );
+        assert!(
+            message.contains(&format!("kept purposes: {purpose}")),
+            "{name}: names the purposes: {message}"
+        );
+        assert!(message.contains("context"), "{name}: {message}");
+        assert!(
+            diagnostic["remedy"]
+                .as_str()
+                .unwrap()
+                .contains(".codex/hooks.json"),
+            "{name}: names the file to clean: {diagnostic}"
+        );
+        assert_eq!(before, tree(&dir), "{name}: the preview writes nothing");
+        let applied = pair.run(
+            &dir,
+            &["setup", "--forget-missing", "--expect", &"0".repeat(64)],
+        );
+        assert_eq!(applied["ok"], false, "{name}: {applied}");
+        assert_eq!(before, tree(&dir), "{name}: a refusal writes nothing");
+
+        // The remedy works: with the Codex hooks removed by hand as well, both
+        // registrations are gone and abandoned together.
+        fs::write(dir.join(".codex/hooks.json"), "{\"hooks\": {}}\n").unwrap();
+        let done = pair.forget(&dir);
+        assert_eq!(done["ok"], true, "{name}: {done}");
+        let doctor = pair.run(&dir, &["doctor", "--offline"]);
+        assert_eq!(doctor["ok"], true, "{name}: {doctor}");
+    }
+}
+
+#[test]
+fn an_older_receipt_whose_kept_host_has_session_context_still_forgets_the_rest() {
+    let pair = Pair::with_claude_md();
+    let dir = pair.original.clone();
+    downgrade_receipt(&pair, &dir, 3);
+    fs::write(dir.join(".claude/settings.json"), "{\"theme\": \"dark\"}\n").unwrap();
+    let done = pair.forget(&dir);
+    assert_eq!(done["ok"], true, "{done}");
+    let after = receipt(&dir);
+    assert_eq!(after["version"], 4);
+    assert_eq!(after["purposes"]["codex"], json!(["guard", "context"]));
+    let doctor = pair.run(&dir, &["doctor", "--offline"]);
+    assert_eq!(doctor["ok"], true, "{doctor}");
 }
 
 #[test]

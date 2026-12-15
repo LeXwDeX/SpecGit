@@ -162,6 +162,74 @@ fn recorded_present(blockers: &mut Vec<String>, path: &Path, what: &str) {
     }
 }
 
+fn purpose_name(purpose: HookPurpose) -> &'static str {
+    match purpose {
+        HookPurpose::Guard => "guard",
+        HookPurpose::Context => "context",
+        HookPurpose::Observe => "observe",
+        HookPurpose::None => "none",
+    }
+}
+
+/// An older receipt carries no per-host purposes; they are derived from the
+/// recorded hook events. A host that stays registered but has no session
+/// context hook (only `PreToolUse`, guard or observe hooks) cannot be written
+/// into a version 4 receipt, which requires `context` exactly for hosts with
+/// hooks. Name each such host and the purposes its kept hooks imply, so the
+/// refusal is actionable instead of a generic receipt validation failure.
+fn legacy_incomplete(
+    remaining: &ProjectReceipt,
+    implied: &BTreeMap<String, BTreeSet<HookPurpose>>,
+) -> Option<Diagnostic> {
+    // Only an older receipt has derived purposes; a version 4 receipt keeps the
+    // generic refusal.
+    if implied.is_empty() {
+        return None;
+    }
+    let mut findings = Vec::new();
+    let mut files = Vec::new();
+    for (host, old) in &remaining.hooks {
+        let covered = remaining
+            .purposes
+            .get(host)
+            .is_some_and(|purposes| purposes.contains(&HookPurpose::Context));
+        if covered {
+            continue;
+        }
+        let named: Vec<&str> = implied
+            .get(host)
+            .into_iter()
+            .flatten()
+            .map(|purpose| purpose_name(*purpose))
+            .collect();
+        findings.push(format!(
+            "{host}: the hooks in {} stay registered but imply no session context hook (kept purposes: {}), which a version 4 receipt requires",
+            old.settings.display(),
+            if named.is_empty() {
+                "none".to_owned()
+            } else {
+                named.join(", ")
+            }
+        ));
+        files.push(old.settings.display().to_string());
+    }
+    if findings.is_empty() {
+        return None;
+    }
+    Some(Diagnostic::new(
+        Code::OwnershipConflict,
+        "setup",
+        &format!(
+            "Nothing was abandoned. The receipt that would remain is not valid because of an older receipt's kept hooks. Findings: {}.",
+            findings.join("; ")
+        ),
+        &format!(
+            "Nothing was changed. To abandon these hosts in the same request, remove the SpecGit hook entries from {} by hand, then preview again with `specgit setup --forget-missing --dry-run`; otherwise leave the receipt as it is.",
+            files.join(", ")
+        ),
+    ))
+}
+
 /// Read-only: decide which records are provably gone and compute the exact
 /// receipt that remains. Every refusal lists all findings.
 fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnostic> {
@@ -351,9 +419,15 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
     // The receipt that remains. Purposes follow the hooks and the guard, so a
     // later refresh does not install again what was just abandoned.
     let mut purposes: BTreeMap<String, BTreeSet<HookPurpose>> = BTreeMap::new();
+    // What an older receipt's hooks implied per host, before this request
+    // narrows it to the purposes a version 4 receipt can record.
+    let mut implied: BTreeMap<String, BTreeSet<HookPurpose>> = BTreeMap::new();
     for agent in &receipt.agents {
         let host = host_name(*agent);
         let mut recorded = super::project::purposes_for(&receipt, host).0;
+        if receipt.version < 4 {
+            implied.insert(host.to_owned(), recorded.clone());
+        }
         recorded.retain(|purpose| matches!(purpose, HookPurpose::Guard | HookPurpose::Context));
         purposes.insert(host.to_owned(), recorded);
     }
@@ -400,10 +474,12 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
     let receipt_bytes = serde_json::to_vec_pretty(&receipt)
         .map_err(|_| refuse("The remaining project receipt cannot be represented."))?;
     let remaining: ProjectReceipt = decode(&receipt_bytes).map_err(|cause| {
-        refuse(&format!(
-            "The receipt that would remain is not a valid project receipt: {}",
-            cause.message
-        ))
+        legacy_incomplete(&receipt, &implied).unwrap_or_else(|| {
+            refuse(&format!(
+                "The receipt that would remain is not a valid project receipt: {}",
+                cause.message
+            ))
+        })
     })?;
     changes.insert(
         0,
