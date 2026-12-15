@@ -2296,9 +2296,11 @@ impl PermissionRecord {
             )
     }
     /// Whether the only difference is the execute bit: this record has none and
-    /// `observed` has some, with every other mode bit and the read-only state
-    /// equal. A lost execute bit, a changed read, write, setuid, setgid or
-    /// sticky bit and an unknown mode are not.
+    /// `observed` has some, including the owner's (Git, run by the file's owner,
+    /// skips a hook only its group or others may execute), with every other
+    /// mode bit and the read-only state equal. A lost execute bit, a group- or
+    /// other-only execute bit, a changed read, write, setuid, setgid or sticky
+    /// bit and an unknown mode are not.
     fn gains_execute_only(&self, observed: &Self) -> bool {
         cfg!(unix)
             && self.readonly == observed.readonly
@@ -2306,7 +2308,7 @@ impl PermissionRecord {
                 (self.unix_mode, observed.unix_mode),
                 (Some(recorded), Some(current))
                     if recorded & 0o111 == 0
-                        && current & 0o111 != 0
+                        && current & 0o100 != 0
                         && recorded & !0o111 == current & !0o111
             )
     }
@@ -2951,7 +2953,11 @@ mod safe_path_diagnostic_tests {
         // 0644 -> 0755 and 0600 -> 0700 differ by execute bits alone.
         assert!(record(0o644).gains_execute_only(&record(0o755)));
         assert!(record(0o600).gains_execute_only(&record(0o700)));
-        assert!(record(0o644).gains_execute_only(&record(0o654)));
+        assert!(record(0o644).gains_execute_only(&record(0o744)));
+        // A group- or other-only execute bit leaves the hook unrunnable for its
+        // owner, so it is not a claimable gain.
+        assert!(!record(0o644).gains_execute_only(&record(0o654)));
+        assert!(!record(0o644).gains_execute_only(&record(0o645)));
         // Nothing changed, a lost or kept execute bit, or any other bit.
         assert!(!record(0o644).gains_execute_only(&record(0o644)));
         assert!(!record(0o755).gains_execute_only(&record(0o644)));

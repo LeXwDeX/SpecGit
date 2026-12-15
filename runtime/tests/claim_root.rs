@@ -873,9 +873,11 @@ fn a_hook_recorded_without_execute_permission_is_re_recorded_by_the_confirmed_cl
 fn any_other_permission_difference_on_a_recorded_hook_still_blocks_the_claim() {
     use std::os::unix::fs::PermissionsExt;
     // (mode the history recorded, mode the hook has now)
-    let cases: [(&str, u32, u32); 5] = [
+    let cases: [(&str, u32, u32); 6] = [
         // another bit changed besides the execute bit
         ("group write gained", 0o644, 0o775),
+        // only the group may execute it, so Git run by the owner skips it
+        ("group execute only", 0o644, 0o654),
         ("read-only state differs", 0o444, 0o755),
         ("setuid gained", 0o644, 0o4755),
         // the record is executable already: the existing exact comparison
@@ -889,10 +891,8 @@ fn any_other_permission_difference_on_a_recorded_hook_still_blocks_the_claim() {
         assert!(record_hook_mode(&pair.copy, stage, recorded) > 0);
         fs::set_permissions(&hook, fs::Permissions::from_mode(observed)).unwrap();
         let bytes = fs::read(&hook).unwrap();
-        let sha = {
-            // A refusal has no preview digest; use a well-formed stale one.
-            "0".repeat(64)
-        };
+        // A refusal has no preview digest; use a well-formed stale one.
+        let sha = "0".repeat(64);
         for args in [
             vec!["setup", "--claim-root", "--dry-run"],
             vec!["setup", "--claim-root", "--expect", sha.as_str()],

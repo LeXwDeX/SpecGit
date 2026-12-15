@@ -1402,9 +1402,10 @@ transaction. Before writing it proves, against the re-anchored records, that:
   bit is refused with the hook named and the fix (`chmod +x`), as is a hook
   whose first line is not a supported shell shebang (restore `#!/bin/sh`);
 - on Unix, a setup guard hook whose transaction history records it without any
-  execute bit (for example `0644`) but which is executable now is accepted only
-  when nothing else differs: the other mode bits, including the read-only state,
-  group and other write and setuid, setgid and sticky, equal the record. The
+  execute bit (for example `0644`) but which now has the owner execute bit is
+  accepted only when nothing else differs: the other mode bits, including the
+  read-only state, group and other write and setuid, setgid and sticky, equal
+  the record (a group- or other-only execute bit is refused). The
   preview lists it in `permission_changes` (`path`, `journal`, `recorded`,
   `observed`, `change: "record_executable"`), which `preview_sha256` covers, so
   `--expect` confirms exactly that change; the apply re-records the observed mode
