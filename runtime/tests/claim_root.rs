@@ -870,6 +870,49 @@ fn a_hook_recorded_without_execute_permission_is_re_recorded_by_the_confirmed_cl
 
 #[cfg(unix)]
 #[test]
+fn both_hooks_recorded_without_execute_permission_are_re_recorded_in_one_claim() {
+    use std::os::unix::fs::PermissionsExt;
+    let pair = Pair::new();
+    let mut on_disk = Vec::new();
+    for stage in ["pre-commit", "pre-push"] {
+        let hook = pair.copy.join(".git/hooks").join(stage);
+        on_disk.push(fs::metadata(&hook).unwrap().permissions().mode() & 0o7777);
+        assert!(record_hook_mode(&pair.copy, stage, 0o644) > 0);
+    }
+    let preview = pair.copy_run(&["setup", "--claim-root", "--dry-run"]);
+    assert_eq!(preview["ok"], true, "{preview}");
+    let changes = preview["evidence"]["permission_changes"]
+        .as_array()
+        .unwrap();
+    for stage in ["pre-commit", "pre-push"] {
+        assert!(
+            changes.iter().any(|change| change["path"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!(".git/hooks/{stage}"))),
+            "{stage}: {preview}"
+        );
+    }
+    let sha = preview["evidence"]["preview_sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let claimed = pair.copy_run(&["setup", "--claim-root", "--expect", &sha]);
+    assert_eq!(claimed["ok"], true, "{claimed}");
+    // A journal holding both hooks keeps both re-recorded modes.
+    for (stage, mode) in ["pre-commit", "pre-push"].into_iter().zip(on_disk) {
+        let modes = recorded_hook_modes(&pair.copy, stage);
+        assert!(
+            !modes.is_empty() && modes.iter().all(|recorded| *recorded == u64::from(mode)),
+            "{stage}: {modes:?}"
+        );
+    }
+    let report = pair.copy_run(&["doctor", "--offline"]);
+    assert_eq!(report["ok"], true, "{report}");
+}
+
+#[cfg(unix)]
+#[test]
 fn any_other_permission_difference_on_a_recorded_hook_still_blocks_the_claim() {
     use std::os::unix::fs::PermissionsExt;
     // (mode the history recorded, mode the hook has now)

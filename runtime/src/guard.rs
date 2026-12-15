@@ -1620,7 +1620,8 @@ fn read_dependency(path: &Path) -> Result<Change, Diagnostic> {
 /// refused too, as is a hook whose first line is not a supported shell shebang (`hook_shebang`), as `health_plan` would report it. Besides the receipt rewrites,
 /// the inspected hook files are returned as read dependencies for the caller to
 /// recheck before writing. A setup-guard hook whose history records no execute
-/// bit but which has one now is re-recorded in `journals` (reported through
+/// bit but which now has the owner's execute bit, with every other mode bit
+/// unchanged, is re-recorded in `journals` (reported through
 /// `journals.executable_gains()`); any other permission difference is refused.
 pub(crate) fn rebased_receipts(
     private: &Path,

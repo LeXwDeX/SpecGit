@@ -2016,7 +2016,8 @@ impl RebasedJournals {
     }
 
     /// `owned_pair`, except that an existing file whose record has no execute
-    /// bit and whose only difference is that it now has one is accepted: the
+    /// bit and whose only difference is that it now has execute bits including
+    /// the owner's (`PermissionRecord::gains_execute_only`) is accepted: the
     /// journal entry is re-recorded with the observed mode in the rewrite this
     /// value already holds, and listed in `executable_gains`. Every other
     /// permission difference stays the same refusal. Only the explicit claim
@@ -2048,6 +2049,10 @@ impl RebasedJournals {
         .is_none()
         {
             return Ok(false);
+        }
+        // Proved without any allowance: nothing to re-record or prove again.
+        if gains.is_empty() {
+            return Ok(true);
         }
         // Re-record on a copy: `self` changes only once the re-recorded history
         // proves the pair, so a refusal leaves no partial rewrite behind.
@@ -2120,8 +2125,8 @@ impl RebasedJournals {
     }
 }
 
-/// A recorded permission set that lacks every execute bit, for a file that has
-/// them now and differs in nothing else.
+/// A recorded permission set that lacks every execute bit, for a file that now
+/// has execute bits including the owner's and differs in nothing else.
 pub(crate) struct ExecutableGain {
     journal: PathBuf,
     path: PathBuf,
