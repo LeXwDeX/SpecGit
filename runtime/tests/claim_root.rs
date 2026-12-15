@@ -1281,6 +1281,11 @@ fn a_damaged_or_misplaced_migration_file_still_blocks_the_claim() {
             )
             .unwrap();
         }),
+        ("uppercase digest in the name", |pair: &Pair, name: &str| {
+            let upper = name.to_ascii_uppercase();
+            let path = write_migration_backup(pair, &upper, |_| {});
+            assert!(path.ends_with(format!("{upper}.json")));
+        }),
         ("name is not a full digest", |pair: &Pair, name: &str| {
             let path = write_migration_backup(pair, name, |_| {});
             fs::rename(&path, path.with_file_name("backup.json")).unwrap();
@@ -1318,6 +1323,7 @@ fn a_damaged_or_misplaced_migration_file_still_blocks_the_claim() {
         let before = tree(&pair.copy);
         let apply = pair.copy_run(&["setup", "--claim-root", "--expect", &sha]);
         assert_eq!(apply["ok"], false, "{what}: {apply}");
+        assert_eq!(first_code(&apply), "ownership_conflict", "{what}: {apply}");
         assert_eq!(
             before,
             tree(&pair.copy),

@@ -99,7 +99,9 @@ fn backup_name_digest<'a>(path: &'a Path, directory: &Path) -> Option<&'a str> {
     let digest = path.file_name()?.to_str()?.strip_suffix(".json")?;
     (path.parent() == Some(directory)
         && digest.len() == 64
-        && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        && digest
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
     .then_some(digest)
 }
 
@@ -448,11 +450,14 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
             })
         })
         .collect();
-    dependencies.extend(
-        backups
-            .iter()
-            .map(|(path, snapshot)| depend(path, snapshot)),
-    );
+    // Move each inspected backup into its dependency instead of cloning it: a
+    // backup may be tens of MiB.
+    dependencies.extend(backups.into_iter().map(|(path, snapshot)| Change {
+        path,
+        after: snapshot.bytes.clone(),
+        permissions: snapshot.permissions.clone(),
+        before: snapshot,
+    }));
 
     let evidence = json!({
         "scope": "project",
@@ -646,9 +651,16 @@ async fn execute(
     // Git resolves the hooks path from configuration that the copy carried
     // over; an absolute path may still point into the recorded root.
     let hook_root = crate::config::worktree::hooks(process, &root).await?;
-    let first = plan(&root, &git_dir, &hook_root)?;
-    let preview = digest(&first.evidence)?;
-    let mut evidence = first.evidence.clone();
+    // Only the evidence and store locations of the unlocked plan are kept; its
+    // inspected snapshots are released before the locked re-plan reads them again.
+    let Plan {
+        evidence: first_evidence,
+        store_path: first_store_path,
+        state_root: first_state_root,
+        ..
+    } = plan(&root, &git_dir, &hook_root)?;
+    let preview = digest(&first_evidence)?;
+    let mut evidence = first_evidence;
     evidence["preview_sha256"] = json!(preview);
     if options.dry_run {
         evidence["apply"] = json!(format!("specgit setup --claim-root --expect {preview}"));
@@ -672,8 +684,8 @@ async fn execute(
     // write. Everything is re-planned under both locks.
     let serialization = crate::config::worktree::lock_native_guard(process, &root).await?;
     let store = AssetStore::lock(
-        &first.store_path,
-        std::slice::from_ref(&first.state_root),
+        &first_store_path,
+        std::slice::from_ref(&first_state_root),
         Duration::from_secs(2),
     )?;
     let hook_root_locked = crate::config::worktree::hooks(process, &root).await?;

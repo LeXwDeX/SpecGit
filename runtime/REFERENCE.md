@@ -1414,7 +1414,7 @@ A `specgit migrate` backup, `migration/<preview_sha256>.json` in the private
 state directory, records the root it ran in. It is a historical copy of retired
 v1 assets for manual recovery, not ownership proof, and it authorizes no write.
 The claim keeps it byte for byte instead of refusing when the file name is
-64 hexadecimal digits, its JSON is a version 2 backup whose `preview_sha256`
+64 lowercase hexadecimal digits, its JSON is a version 2 backup whose `preview_sha256`
 equals the file name, whose `root` is the recorded or the current root, and
 whose `entries` is a list (at most 48 MiB). The preview lists each kept backup
 in `retained_migration_backups` (`path`, `sha256` and a note that it still
