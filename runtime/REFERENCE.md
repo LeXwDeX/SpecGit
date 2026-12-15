@@ -1393,10 +1393,16 @@ transaction. Before writing it proves, against the re-anchored records, that:
   provable;
 - every recorded host hook entry and read-only permission rule is intact;
 - every recorded Git guard hook, moved into this root, is the hook Git now
-  runs (the effective hooks path) and still contains its recorded block;
+  runs (the effective hooks path), still contains its recorded block and, on
+  Unix, is executable (the check `doctor` applies); a hook without an execute
+  bit is refused with the hook named and the fix (`chmod +x`);
 - no other file in the private state directory names the recorded root.
 
-Any difference is `ownership_conflict` and nothing is written. The claim then
+Any difference is `ownership_conflict` and nothing is written. The inspected
+Skills, guidance files, host settings and Git hooks (content and permissions)
+stay read dependencies of the transaction: an edit after planning and before
+the writes fails the claim with `concurrent_edit`, and the records are left as
+found. The claim then
 rewrites, in one native transaction (at most 100 records), exactly the records
 that hold the root: `agent-assets/ownership.json` (root, guidance roots and
 host settings paths), `setup-guard-hooks.json` and `guard-hooks.json` (hook

@@ -131,7 +131,7 @@ impl Pair {
         pair
     }
 
-    fn run(&self, dir: &Path, args: &[&str]) -> Value {
+    fn command(&self, dir: &Path, args: &[&str]) -> Command {
         let mut selected = args.to_vec();
         if args.first() == Some(&"init") {
             selected.push("--manual-observe");
@@ -140,7 +140,8 @@ impl Pair {
         paths.extend(std::env::split_paths(
             &std::env::var_os("PATH").unwrap_or_default(),
         ));
-        let out = executable::command()
+        let mut command = executable::command();
+        command
             .current_dir(dir)
             .env("PATH", std::env::join_paths(paths).unwrap())
             .env("SPECGIT_FIXTURE_API_FILE", &self.state)
@@ -149,9 +150,12 @@ impl Pair {
                 specgit::process::resolve_executable("git").unwrap(),
             )
             .args(selected)
-            .arg("--json")
-            .output()
-            .unwrap();
+            .arg("--json");
+        command
+    }
+
+    fn run(&self, dir: &Path, args: &[&str]) -> Value {
+        let out = self.command(dir, args).output().unwrap();
         let value: Value = serde_json::from_slice(&out.stdout)
             .unwrap_or_else(|_| panic!("stdout={:?}, stderr={:?}", out.stdout, out.stderr));
         assert_eq!(value["exit"].as_i64(), out.status.code().map(i64::from));
@@ -649,4 +653,139 @@ fn claim_flags_do_not_combine_with_other_modes() {
         assert!(!out.status.success(), "{args:?}");
     }
     assert_eq!(before, tree(&pair.copy));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_git_hook_without_execute_permission_blocks_the_claim_until_restored() {
+    use std::os::unix::fs::PermissionsExt;
+    for stage in ["pre-commit", "pre-push"] {
+        let pair = Pair::new();
+        let sha = pair.preview();
+        let hook = pair.copy.join(".git/hooks").join(stage);
+        let mode = fs::metadata(&hook).unwrap().permissions().mode();
+        assert_ne!(mode & 0o111, 0, "{stage} starts executable");
+        fs::set_permissions(&hook, fs::Permissions::from_mode(mode & !0o111)).unwrap();
+
+        // Preview and write both refuse, naming the hook and the fix, with
+        // zero writes; the preview digest reviewed earlier grants nothing.
+        for args in [
+            vec!["setup", "--claim-root", "--dry-run"],
+            vec!["setup", "--claim-root", "--expect", sha.as_str()],
+        ] {
+            assert_refused_unchanged(&pair, &args);
+            let report = pair.copy_run(&args);
+            let diagnostic = &report["diagnostics"][0];
+            let message = diagnostic["message"].as_str().unwrap();
+            assert!(
+                message.contains(stage) && message.contains("not executable"),
+                "{stage}: {report}"
+            );
+            assert!(
+                diagnostic["remedy"].as_str().unwrap().contains("chmod +x"),
+                "{stage}: {report}"
+            );
+        }
+
+        fs::set_permissions(&hook, fs::Permissions::from_mode(mode)).unwrap();
+        let claimed = pair.copy_run(&["setup", "--claim-root", "--expect", &pair.preview()]);
+        assert_eq!(claimed["ok"], true, "{stage}: {claimed}");
+        let doctor = pair.copy_run(&["doctor", "--offline"]);
+        assert_eq!(doctor["ok"], true, "{stage}: {doctor}");
+    }
+}
+
+/// Everything the claim may rewrite or must keep, except the transaction
+/// directories, which legitimately gain a rolled-back journal on failure.
+fn without_transactions(mut files: BTreeMap<PathBuf, Vec<u8>>) -> BTreeMap<PathBuf, Vec<u8>> {
+    files.retain(|path, _| {
+        !path
+            .components()
+            .any(|part| part.as_os_str() == "transactions")
+    });
+    files
+}
+
+#[test]
+fn an_asset_changed_after_the_claim_was_planned_fails_the_claim_with_the_receipt_intact() {
+    type Mutate = fn(&Path);
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut cases: Vec<(&str, Mutate)> = vec![
+        ("skill", |root| {
+            let path = root.join(".agents/skills/specgit-native/SKILL.md");
+            let mut text = fs::read_to_string(&path).unwrap();
+            text.push_str("\nedited while claiming\n");
+            fs::write(path, text).unwrap();
+        }),
+        ("instruction file", |root| {
+            let path = root.join("AGENTS.md");
+            let mut text = fs::read_to_string(&path).unwrap();
+            text.push_str("\nedited while claiming\n");
+            fs::write(path, text).unwrap();
+        }),
+        ("host settings", |root| {
+            let path = root.join(".claude/settings.json");
+            let mut text = fs::read_to_string(&path).unwrap();
+            text.push('\n');
+            fs::write(path, text).unwrap();
+        }),
+        ("git guard hook", |root| {
+            let path = root.join(".git/hooks/pre-commit");
+            let mut text = fs::read_to_string(&path).unwrap();
+            text.push_str("\n# edited while claiming\n");
+            fs::write(path, text).unwrap();
+        }),
+    ];
+    #[cfg(unix)]
+    cases.push(("git guard hook permissions", |root| {
+        use std::os::unix::fs::PermissionsExt;
+        let path = root.join(".git/hooks/pre-push");
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode & !0o111)).unwrap();
+    }));
+    for (name, mutate) in cases {
+        let pair = Pair::new();
+        let sha = pair.preview();
+        let pause = tempfile::tempdir().unwrap();
+        // The pause point exists only in the fixture build. It holds the claim
+        // inside its lock, after planning and before the first record write.
+        let child = pair
+            .command(&pair.copy, &["setup", "--claim-root", "--expect", &sha])
+            .env("SPECGIT_FIXTURE_ASSET_PAUSE", "before-write:0")
+            .env("SPECGIT_FIXTURE_ASSET_PAUSE_DIR", pause.path())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !pause.path().join("ready").exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{name}: the claim never paused"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        mutate(&pair.copy);
+        let edited = without_transactions(tree(&pair.copy));
+        fs::write(pause.path().join("go"), b"go").unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(!output.status.success(), "{name}: {output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{name}: {report}");
+        assert_eq!(first_code(&report), "concurrent_edit", "{name}: {report}");
+        assert_eq!(
+            edited,
+            without_transactions(tree(&pair.copy)),
+            "{name}: a failed claim must leave every record and asset as found"
+        );
+        let receipt = fs::read_to_string(
+            pair.copy
+                .join(".git/specgit-v2/agent-assets/ownership.json"),
+        )
+        .unwrap();
+        assert!(
+            receipt.contains(&serde_json::to_string(&*pair.original.to_string_lossy()).unwrap()),
+            "{name}: the receipt must still record the original root"
+        );
+    }
 }

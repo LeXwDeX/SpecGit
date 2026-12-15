@@ -26,6 +26,9 @@ const SCAN_DEPTH_LIMIT: usize = 8;
 
 struct Plan {
     changes: Vec<Change>,
+    /// Assets the claim inspected to authorize itself and does not rewrite; each
+    /// is rechecked against its inspected snapshot before every write.
+    dependencies: Vec<Change>,
     evidence: Value,
     store_path: PathBuf,
     state_root: PathBuf,
@@ -38,6 +41,16 @@ fn refuse(message: &str) -> Diagnostic {
         message,
         "Nothing was changed. Keep the receipt and files; restore the recorded content or leave the project unclaimed.",
     )
+}
+
+/// A read dependency on the exact bytes and permissions that were inspected.
+fn depend(path: &Path, snapshot: &Snapshot) -> Change {
+    Change {
+        path: path.to_owned(),
+        before: snapshot.clone(),
+        after: snapshot.bytes.clone(),
+        permissions: snapshot.permissions.clone(),
+    }
 }
 
 fn describe(change: &Change) -> Value {
@@ -223,7 +236,8 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
     let old_digest = snapshot.digest().expect("present receipt");
 
     let journals = AssetStore::rebase_journals(&proof_stores(&state_root), &recorded, root)?;
-    let guard_receipts = crate::guard::rebased_receipts(&state_root, &recorded, root, hook_root)?;
+    let (guard_receipts, mut dependencies) =
+        crate::guard::rebased_receipts(&state_root, &recorded, root, hook_root)?;
 
     // The remainder of the receipt must match the disk exactly and be provable
     // from the re-anchored history, the same proof refresh will later perform.
@@ -263,6 +277,7 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
             ));
         }
         prove(&path, &current, Some(digest), "project")?;
+        dependencies.push(depend(&path, &current));
         verified.push(json!({"kind":"skill","path":path,"sha256":digest}));
     }
     for (host, old) in &receipt.instructions {
@@ -279,6 +294,7 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
         // The recorded managed block must still be present exactly once.
         instruction_change(host, root, Some(old), false, false)?;
         prove(&path, &current, None, host)?;
+        dependencies.push(depend(&path, &current));
         verified.push(json!({"kind":"instructions","host":host,"path":path}));
     }
     let mut hosted: BTreeMap<
@@ -330,6 +346,7 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
             ));
         }
         prove(&path, &current, None, host)?;
+        dependencies.push(depend(&path, &current));
         verified.push(json!({"kind":"host_settings","host":host,"path":path}));
     }
 
@@ -360,6 +377,7 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
     });
     Ok(Plan {
         changes,
+        dependencies,
         evidence,
         store_path,
         state_root,
@@ -536,7 +554,13 @@ async fn execute(
             "Run specgit setup --claim-root --dry-run again and review its exact preview_sha256.",
         ));
     }
-    let applied = store.apply_recording_checked(locked.changes, &[], |_| Ok(()))?;
+    // The assets that authorized the claim are read dependencies: an edit made
+    // after planning, before any record is rewritten, fails the whole claim.
+    let dependencies = locked.dependencies;
+    crate::setup::project::verify_dependencies(&dependencies)?;
+    let applied = store.apply_recording_checked(locked.changes, &[], |_| {
+        crate::setup::project::verify_dependencies(&dependencies)
+    })?;
     drop(serialization);
     evidence["written"] = json!(true);
     evidence["transaction"] = json!(applied);

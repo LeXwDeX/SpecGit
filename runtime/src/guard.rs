@@ -840,18 +840,10 @@ pub async fn health_plan(
         let script = std::str::from_utf8(snapshot.bytes.as_deref().unwrap_or_default())
             .map_err(|_| rejected("The recorded Git hook is not UTF-8."))?;
         hook_shebang(script)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if snapshot
-                .permissions
-                .as_ref()
-                .is_none_or(|mode| mode.mode() & 0o111 == 0)
-            {
-                return Err(rejected(
-                    "The recorded Git hook is not executable; restore its permissions explicitly.",
-                ));
-            }
+        if !runnable_hook(&snapshot) {
+            return Err(rejected(
+                "The recorded Git hook is not executable; restore its permissions explicitly.",
+            ));
         }
         if script.matches(&hook.block).count() != 1 {
             return Err(rejected(
@@ -1600,6 +1592,24 @@ impl Unbound {
     }
 }
 
+/// Whether Git can run this hook file: on Unix an execute bit must be set.
+/// Other platforms have no such bit and are not judged.
+fn runnable_hook(snapshot: &Snapshot) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        snapshot
+            .permissions
+            .as_ref()
+            .is_some_and(|mode| mode.mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = snapshot;
+        true
+    }
+}
+
 fn read_dependency(path: &Path) -> Result<Change, Diagnostic> {
     let snapshot = Snapshot::read(path)?;
     Ok(Change {
@@ -1614,13 +1624,16 @@ fn read_dependency(path: &Path) -> Result<Change, Diagnostic> {
 /// must still contain the recorded managed block exactly once. A hook outside
 /// the recorded root (an external hooks directory) is never re-anchored, and
 /// the moved path must be the hook Git now runs (`hook_root`), as the guard
-/// planner requires on the next refresh.
+/// planner requires on the next refresh. A hook that Git could not execute is
+/// refused too, as `health_plan` would report it. Besides the receipt rewrites,
+/// the inspected hook files are returned as read dependencies for the caller to
+/// recheck before writing.
 pub(crate) fn rebased_receipts(
     private: &Path,
     recorded: &Path,
     current: &Path,
     hook_root: &Path,
-) -> Result<Vec<Change>, Diagnostic> {
+) -> Result<(Vec<Change>, Vec<Change>), Diagnostic> {
     let refuse = |message: &str| {
         Diagnostic::new(
             Code::OwnershipConflict,
@@ -1630,6 +1643,7 @@ pub(crate) fn rebased_receipts(
         )
     };
     let mut changes = Vec::new();
+    let mut dependencies = Vec::new();
     for name in ["setup-guard-hooks.json", "guard-hooks.json"] {
         let path = private.join(name);
         let snapshot = Snapshot::read(&path)?;
@@ -1665,6 +1679,23 @@ pub(crate) fn rebased_receipts(
                     "A recorded Git hook no longer contains its managed block exactly once.",
                 ));
             }
+            if !runnable_hook(&current_hook) {
+                return Err(Diagnostic::new(
+                    Code::OwnershipConflict,
+                    "git_guard",
+                    &format!(
+                        "The Git {stage} hook is not executable, so Git could not run its guard: {}.",
+                        moved.display()
+                    ),
+                    "Nothing was changed. Restore its execute permission (for example `chmod +x` on that file), then preview the claim again.",
+                ));
+            }
+            dependencies.push(Change {
+                path: moved.clone(),
+                before: current_hook.clone(),
+                after: current_hook.bytes.clone(),
+                permissions: current_hook.permissions.clone(),
+            });
             hook.path = moved;
         }
         let after = serde_json::to_vec_pretty(&receipt)
@@ -1676,7 +1707,7 @@ pub(crate) fn rebased_receipts(
             after: Some(after),
         });
     }
-    Ok(changes)
+    Ok((changes, dependencies))
 }
 
 fn valid_block(stage: &str, block: &str) -> bool {
