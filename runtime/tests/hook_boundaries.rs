@@ -1162,7 +1162,8 @@ fn mode_of(f: &delivery::Fixture, stage: &str) -> u32 {
         & 0o777
 }
 
-/// A hook the project already recorded keeps its mode when setup runs again, so
+/// A hook the project already recorded that only its group or other users may
+/// execute keeps its mode when setup runs again, so
 /// the record and the file stay equal: no new `ownership_conflict` appears and
 /// doctor keeps naming the real problem.
 #[cfg(unix)]

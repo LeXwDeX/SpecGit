@@ -1636,7 +1636,7 @@ fn executable_only_by_others(snapshot: &Snapshot) -> bool {
 /// The remedy for a hook without the owner's execute bit. Doctor runs this check
 /// before it proves ownership, so it covers both causes: a hook changed after it
 /// was recorded, and a record that never had the owner's bit.
-const OWNER_EXECUTE_REMEDY: &str = "Git run by the hook's owner needs the owner's execute bit. If the hook was changed after SpecGit recorded it, restore it with `chmod u+x` on that file. If the record itself lacks the owner's execute bit (left by an older version; `chmod u+x` alone then reports `ownership_conflict`), keep the file at its recorded mode (undo an earlier `chmod u+x` with `chmod u-x`) and run `specgit setup --remove-hook-purpose guard`, then `chmod u+x` on that file, then `specgit setup --hook-purpose guard` (for a guard installed with `specgit guard --install`, use `specgit guard --uninstall` and `specgit guard --install`). While another worktree of this repository exists, setup keeps the shared guard hooks and their record, so the setup steps succeed only after those worktrees are removed. Nothing was changed.";
+const OWNER_EXECUTE_REMEDY: &str = "Git run by the hook's owner needs the owner's execute bit. If the hook was changed after SpecGit recorded it, restore its recorded mode on that file (`chmod u+x` when only the owner's execute bit was removed). If the record itself lacks the owner's execute bit (left by an older version; `chmod u+x` alone then reports `ownership_conflict`), keep the file at its recorded mode (undo an earlier `chmod u+x` with `chmod u-x`) and run `specgit setup --remove-hook-purpose guard`, then `chmod u+x` on that file, then `specgit setup --hook-purpose guard` (for a guard installed with `specgit guard --install`, use `specgit guard --uninstall` and `specgit guard --install`). While another worktree of this repository still uses the shared guard hooks (SpecGit is initialized there or the guard is set up there), setup keeps those hooks and their record, so remove those worktrees before the setup steps. Nothing was changed.";
 
 /// The diagnostic for a recorded hook that Git would not run.
 fn hook_not_runnable(stage: &str, path: &Path, snapshot: &Snapshot) -> Diagnostic {
@@ -1764,7 +1764,7 @@ pub(crate) fn rebased_receipts(
                         moved.display()
                     ),
                     if executable_only_by_others(&current_hook) {
-                        "Nothing was changed. Git run by the hook's owner needs the owner's execute bit: restore it (`chmod u+x` on that file), then preview the claim again. If the history itself records the hook without the owner's execute bit (left by an older version), repair the guard in the original checkout first as `specgit doctor` there describes, then copy the repository again."
+                        "Nothing was changed. Git run by the hook's owner needs the owner's execute bit: restore the recorded mode of that file (`chmod u+x` when only the owner's execute bit was removed), then preview the claim again. If the history itself records the hook without the owner's execute bit (left by an older version), repair the guard in the original checkout first as `specgit doctor` there describes, then copy the repository again."
                     } else {
                         "Nothing was changed. Restore its execute permission (for example `chmod +x` on that file), then preview the claim again."
                     },
@@ -2291,7 +2291,7 @@ async fn setup_plan_inner(
                             path.display()
                         ),
                         &format!(
-                            "Git run by the hook's owner needs the owner's execute bit. Restore it with `chmod u+x` on that file. If the guard owner's record itself lacks the owner's execute bit (left by an older version), repair the guard in the owning worktree {} as `specgit doctor` there describes. Nothing was changed.",
+                            "Git run by the hook's owner needs the owner's execute bit. Restore the recorded mode of that file (`chmod u+x` when only the owner's execute bit was removed). If the guard owner's record itself lacks the owner's execute bit (left by an older version), repair the guard in the owning worktree {} as `specgit doctor` there describes. Nothing was changed.",
                             owner_root.display()
                         ),
                     ));

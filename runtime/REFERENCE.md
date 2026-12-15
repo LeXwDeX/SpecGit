@@ -1651,19 +1651,22 @@ owner will skip it; a setup in a linked worktree that would borrow such
 a guard, and `setup --claim-root`, refuse it the same way. Doctor changes
 nothing and judges runnability before it proves ownership, so the remedy covers
 both causes. A hook changed after it was recorded (the record holds the owner's
-execute bit) is repaired by restoring the recorded mode, for example `chmod u+x`.
+execute bit) is repaired by restoring the recorded mode, for example `chmod u+x`
+when only the owner's execute bit was removed.
 A record that itself lacks the owner's execute bit (left by an earlier version)
 differs from the file after `chmod u+x` alone and ends in `ownership_conflict`:
 with the file at its recorded mode (undo an earlier `chmod u+x` with
 `chmod u-x`), run `setup --remove-hook-purpose guard`, `chmod u+x` on each named
 hook, then `setup --hook-purpose guard` (for `guard --install`, `guard --uninstall`,
-`chmod u+x`, `guard --install`). While another worktree of the repository exists,
-setup keeps the shared guard hooks and their record, so the setup steps succeed
-only after those worktrees are removed. Setup and `guard --install` make a hook without
+`chmod u+x`, `guard --install`). While another worktree of the repository still
+uses the shared guard hooks (SpecGit is initialized there or the guard is set up
+there), setup keeps those hooks and their record, so remove those worktrees
+before the setup steps. Setup and `guard --install` make a hook without
 any execute bit `0755` and, for a hook they have not recorded before that only its
 group or other users may execute, add only the owner's execute bit (`0654`
-becomes `0754`). A hook that is already recorded keeps its mode, so the record
-and the file stay equal, as does a hook the owner can already execute.
+becomes `0754`). An already recorded hook that only its group or other users
+may execute keeps its mode, so the record and the file stay equal, as does a
+hook the owner can already execute.
 Non-Unix platforms are not
 judged. A pre-push input read
 failure blocks the push; clean EOF is accepted as an empty update list. The
