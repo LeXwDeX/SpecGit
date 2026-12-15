@@ -706,6 +706,43 @@ fn a_git_hook_without_execute_permission_blocks_the_claim_until_restored() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_git_hook_only_other_users_can_execute_blocks_the_claim_until_the_owner_can() {
+    use std::os::unix::fs::PermissionsExt;
+    let pair = Pair::new();
+    let sha = pair.preview();
+    let hook = pair.copy.join(".git/hooks/pre-push");
+    let mode = fs::metadata(&hook).unwrap().permissions().mode();
+    // Git runs a hook as its owner: a group or other execute bit alone does not
+    // make the hook runnable, so the claim refuses it like a missing bit.
+    for drifted in [0o654, 0o645, 0o655] {
+        fs::set_permissions(&hook, fs::Permissions::from_mode(drifted)).unwrap();
+        for args in [
+            vec!["setup", "--claim-root", "--dry-run"],
+            vec!["setup", "--claim-root", "--expect", sha.as_str()],
+        ] {
+            assert_refused_unchanged(&pair, &args);
+            let report = pair.copy_run(&args);
+            let diagnostic = &report["diagnostics"][0];
+            let message = diagnostic["message"].as_str().unwrap();
+            assert!(
+                message.contains("pre-push")
+                    && message.contains("not executable by its owner")
+                    && message.contains("runs hooks as the file owner"),
+                "{drifted:o}: {report}"
+            );
+            assert!(
+                diagnostic["remedy"].as_str().unwrap().contains("chmod u+x"),
+                "{drifted:o}: {report}"
+            );
+        }
+    }
+    fs::set_permissions(&hook, fs::Permissions::from_mode(mode)).unwrap();
+    let claimed = pair.copy_run(&["setup", "--claim-root", "--expect", &pair.preview()]);
+    assert_eq!(claimed["ok"], true, "{claimed}");
+}
+
 /// Every proof-bearing journal under the checkout's private state.
 #[cfg(unix)]
 fn journals(root: &Path) -> Vec<PathBuf> {
@@ -919,7 +956,8 @@ fn any_other_permission_difference_on_a_recorded_hook_still_blocks_the_claim() {
     let cases: [(&str, u32, u32); 6] = [
         // another bit changed besides the execute bit
         ("group write gained", 0o644, 0o775),
-        // only the group may execute it, so Git run by the owner skips it
+        // only the group may execute it, so Git run by the owner skips it; the
+        // runnable check refuses it first, naming the owner's missing bit
         ("group execute only", 0o644, 0o654),
         ("read-only state differs", 0o444, 0o755),
         ("setuid gained", 0o644, 0o4755),
@@ -943,10 +981,12 @@ fn any_other_permission_difference_on_a_recorded_hook_still_blocks_the_claim() {
             assert_refused_unchanged(&pair, &args);
             let report = pair.copy_run(&args);
             let message = report["diagnostics"][0]["message"].as_str().unwrap();
-            assert!(
-                message.contains("Recorded permissions do not match"),
-                "{label}: {report}"
-            );
+            let expected = if label == "group execute only" {
+                "not executable by its owner"
+            } else {
+                "Recorded permissions do not match"
+            };
+            assert!(message.contains(expected), "{label}: {report}");
             assert!(
                 report["evidence"]["permission_changes"].is_null(),
                 "{label}"

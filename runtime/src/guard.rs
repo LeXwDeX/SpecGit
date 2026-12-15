@@ -494,13 +494,19 @@ pub(crate) async fn plan_named_with_executable(
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            if !uninstall
-                && change
-                    .permissions
-                    .as_ref()
-                    .is_none_or(|permissions| permissions.mode() & 0o111 == 0)
-            {
-                change.permissions = Some(std::fs::Permissions::from_mode(0o755));
+            if !uninstall {
+                let mode = change.permissions.as_ref().map(|p| p.mode());
+                match mode {
+                    // The owner may already execute it: leave the mode alone.
+                    Some(mode) if mode & 0o100 != 0 => {}
+                    // Only group or other users may execute it, but Git runs a
+                    // hook as its owner: add the owner's execute bit and nothing else.
+                    Some(mode) if mode & 0o111 != 0 => {
+                        change.permissions = Some(std::fs::Permissions::from_mode(mode | 0o100));
+                    }
+                    // No execute bit at all, or a new file: an ordinary 0755 script.
+                    _ => change.permissions = Some(std::fs::Permissions::from_mode(0o755)),
+                }
             }
         }
         if !uninstall {
@@ -838,9 +844,7 @@ pub async fn health_plan(
             .map_err(|_| rejected("The recorded Git hook is not UTF-8."))?;
         hook_shebang(script)?;
         if !runnable_hook(&snapshot) {
-            return Err(rejected(
-                "The recorded Git hook is not executable; restore its permissions explicitly.",
-            ));
+            return Err(hook_not_runnable(stage, &hook.path, &snapshot));
         }
         if script.matches(&hook.block).count() != 1 {
             return Err(rejected(
@@ -1584,8 +1588,10 @@ impl Unbound {
     }
 }
 
-/// Whether Git can run this hook file: on Unix an execute bit must be set.
-/// Other platforms have no such bit and are not judged.
+/// Whether Git can run this hook file: on Unix the owner's execute bit must be
+/// set, because Git runs a hook as the file's owner and skips one that only its
+/// group or other users may execute. Other platforms have no such bit and are
+/// not judged.
 fn runnable_hook(snapshot: &Snapshot) -> bool {
     #[cfg(unix)]
     {
@@ -1593,13 +1599,49 @@ fn runnable_hook(snapshot: &Snapshot) -> bool {
         snapshot
             .permissions
             .as_ref()
-            .is_some_and(|mode| mode.mode() & 0o111 != 0)
+            .is_some_and(|mode| mode.mode() & 0o100 != 0)
     }
     #[cfg(not(unix))]
     {
         let _ = snapshot;
         true
     }
+}
+
+/// Whether a hook that `runnable_hook` rejects still has an execute bit for its
+/// group or other users, which Git does not use when it runs as the owner.
+fn executable_only_by_others(snapshot: &Snapshot) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        snapshot
+            .permissions
+            .as_ref()
+            .is_some_and(|mode| mode.mode() & 0o100 == 0 && mode.mode() & 0o011 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = snapshot;
+        false
+    }
+}
+
+/// The diagnostic for a recorded hook that Git would not run.
+fn hook_not_runnable(stage: &str, path: &Path, snapshot: &Snapshot) -> Diagnostic {
+    let reason = if executable_only_by_others(snapshot) {
+        "is executable only by its group or other users, but Git runs hooks as the file owner and will skip it, so the guard does not run"
+    } else {
+        "is not executable by its owner, so Git will skip it and the guard does not run"
+    };
+    Diagnostic::new(
+        Code::EvidenceRejected,
+        "git_guard",
+        &format!(
+            "The recorded Git {stage} hook {reason}: {}.",
+            path.display()
+        ),
+        "Restore the owner's execute permission explicitly, for example `chmod u+x` on that file, then run doctor again.",
+    )
 }
 
 fn read_dependency(path: &Path) -> Result<Change, Diagnostic> {
@@ -1701,10 +1743,19 @@ pub(crate) fn rebased_receipts(
                     Code::OwnershipConflict,
                     "git_guard",
                     &format!(
-                        "The Git {stage} hook is not executable, so Git could not run its guard: {}.",
+                        "The Git {stage} hook is not executable{}, so Git could not run its guard: {}.",
+                        if executable_only_by_others(&current_hook) {
+                            " by its owner (only its group or other users may execute it, and Git runs hooks as the file owner)"
+                        } else {
+                            ""
+                        },
                         moved.display()
                     ),
-                    "Nothing was changed. Restore its execute permission (for example `chmod +x` on that file), then preview the claim again.",
+                    if executable_only_by_others(&current_hook) {
+                        "Nothing was changed. Restore the owner's execute permission (for example `chmod u+x` on that file), then preview the claim again."
+                    } else {
+                        "Nothing was changed. Restore its execute permission (for example `chmod +x` on that file), then preview the claim again."
+                    },
                 ));
             }
             // Git runs the hook through its first line; `health_plan` judges the
@@ -2212,7 +2263,7 @@ async fn setup_plan_inner(
                 if current
                     .permissions
                     .as_ref()
-                    .is_none_or(|p| p.mode() & 0o111 == 0)
+                    .is_none_or(|p| p.mode() & 0o100 == 0)
                 {
                     return Err(rejected("The borrowed guard is not executable."));
                 }

@@ -1399,8 +1399,10 @@ transaction. Before writing it proves, against the re-anchored records, that:
   the independent and the setup guard receipt do not both exist;
 - every recorded Git guard hook, moved into this root, is the hook Git now
   runs (the effective hooks path), still contains its recorded block and, on
-  Unix, is executable (the check `doctor` applies); a hook without an execute
-  bit is refused with the hook named and the fix (`chmod +x`), as is a hook
+  Unix, is executable by its owner (the check `doctor` applies); a hook without
+  the owner's execute bit is refused with the hook named and the fix (`chmod +x`,
+  or `chmod u+x` when only its group or other users may execute it, as Git runs
+  hooks as the file owner and skips such a hook), as is a hook
   whose first line is not a supported shell shebang (restore `#!/bin/sh`);
 - on Unix, a setup guard hook whose transaction history records it without any
   execute bit (for example `0644`) but which now has the owner execute bit is
@@ -1637,7 +1639,19 @@ short options containing `n`, `D`, `t`, `o` or `O`, and ambiguous quoting. The
 check is conservative: `-euo pipefail` and `-O extglob` are also rejected; use a
 simpler shebang or put `set -o` in the managed body after the guard block.
 Refresh and health planning apply the same validation to an already recorded
-hook. Installation makes a non-executable hook executable. A pre-push input read
+hook. On Unix, Git runs a hook as the file's owner and skips one that only its
+group or other users may execute, so a recorded hook counts as runnable only
+when the owner's execute bit (`0100`) is set: `0644`, `0654`, `0645` and `0655`
+are not, `0744`, `0755` and `0775` are. `doctor` reports a recorded hook that is
+not runnable as an `unknown` guard check with an `error` diagnostic that names
+the hook and, for a group- or other-only execute bit, says Git runs hooks as the
+file owner and will skip it; the remedy is `chmod u+x` on that file (doctor
+changes nothing), and a setup in a linked worktree that would borrow such a
+guard, and `setup --claim-root`, refuse it the same way. Installation makes a
+hook without any execute bit `0755`, adds only the owner's execute bit to a
+hook that only its group or other users may execute (`0654` becomes `0754`), and
+leaves a hook the owner can already execute unchanged. Non-Unix platforms are not
+judged. A pre-push input read
 failure blocks the push; clean EOF is accepted as an empty update list. The
 local and remote branch of every guarded update must both match the selected
 checkpoint branch.
