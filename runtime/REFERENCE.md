@@ -1656,17 +1656,23 @@ when only the owner's execute bit was removed.
 A record that itself lacks the owner's execute bit (left by an earlier version)
 differs from the file after `chmod u+x` alone and ends in `ownership_conflict`:
 with the file at its recorded mode (undo an earlier `chmod u+x` with
-`chmod u-x`), run `setup --remove-hook-purpose guard`, `chmod u+x` on each named
-hook, then `setup --hook-purpose guard` (for `guard --install`, `guard --uninstall`,
-`chmod u+x`, `guard --install`). While another worktree of the repository still
-uses the shared guard hooks (SpecGit is initialized there or the guard is set up
-there), setup keeps those hooks and their record, so remove those worktrees
-before the setup steps. Setup and `guard --install` make a hook without
-any execute bit `0755` and, for a hook they have not recorded before that only its
-group or other users may execute, add only the owner's execute bit (`0654`
-becomes `0754`). An already recorded hook that only its group or other users
-may execute keeps its mode, so the record and the file stay equal, as does a
-hook the owner can already execute.
+`chmod u-x`), run `setup --hook-purpose guard` in the worktree that owns the
+guard (once the guard is in shared custody, in any worktree that uses it). Setup adds the owner's execute bit (a hook without any execute bit becomes
+`0755`; `0654`, `0645` and `0655` become `0754`, `0745` and `0755`) and, in the
+same transaction, records the new mode and moves the setup guard receipt to a
+new generation derived from the previous one and the mode change, so the
+ownership proof follows the new record. This holds with or without linked
+worktrees and for guards retained in shared custody, and a repeated setup writes
+nothing. Setup never relaxes the proof: any difference between the record and the
+file, including a hand-made `chmod u+x`, is refused with `ownership_conflict` and
+no write until the file is back at its recorded mode, and a change made between
+planning and writing fails with `concurrent_edit`. `setup --rollback` restores the
+earlier mode and record together. A guard installed with `guard --install` has no
+permission proof: `guard --install` adds the owner's execute bit and records it,
+and `chmod u+x` on the hook is enough. Setup and `guard --install` also add only
+the owner's execute bit to a hook they have not recorded before that only its
+group or other users may execute (`0654` becomes `0754`), make a hook without any
+execute bit `0755`, and leave a hook the owner can already execute as it is.
 Non-Unix platforms are not
 judged. A pre-push input read
 failure blocks the push; clean EOF is accepted as an empty update list. The
