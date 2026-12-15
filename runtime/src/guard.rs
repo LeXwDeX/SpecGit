@@ -1619,13 +1619,15 @@ fn read_dependency(path: &Path) -> Result<Change, Diagnostic> {
 /// planner requires on the next refresh. A hook that Git could not execute is
 /// refused too, as is a hook whose first line is not a supported shell shebang (`hook_shebang`), as `health_plan` would report it. Besides the receipt rewrites,
 /// the inspected hook files are returned as read dependencies for the caller to
-/// recheck before writing.
+/// recheck before writing. A setup-guard hook whose history records no execute
+/// bit but which has one now is re-recorded in `journals` (reported through
+/// `journals.executable_gains()`); any other permission difference is refused.
 pub(crate) fn rebased_receipts(
     private: &Path,
     recorded: &Path,
     current: &Path,
     hook_root: &Path,
-    journals: &assets::RebasedJournals,
+    journals: &mut assets::RebasedJournals,
 ) -> Result<(Vec<Change>, Vec<Change>), Diagnostic> {
     let refuse = |message: &str| {
         Diagnostic::new(
@@ -1743,7 +1745,10 @@ pub(crate) fn rebased_receipts(
                 permissions: snapshot.permissions.clone(),
             };
             for (hook_path, hook_snapshot) in &inspected {
-                if !journals.owned_pair(
+                // A hook that was recorded without an execute bit and has one now
+                // is the only permission difference the claim re-records; the
+                // preview lists it and `--expect` confirms it.
+                if !journals.owned_pair_accepting_executable_gain(
                     &before,
                     &path,
                     &rewritten,

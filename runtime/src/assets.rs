@@ -922,6 +922,7 @@ impl AssetStore {
             asset,
             asset_digest,
             missing_diagnosis,
+            None,
         )
     }
 
@@ -997,6 +998,7 @@ impl AssetStore {
         asset: &Snapshot,
         asset_digest: Option<&str>,
         missing_diagnosis: bool,
+        mut executable_gains: Option<&mut Vec<ExecutableGain>>,
     ) -> Result<Option<Vec<Change>>, Diagnostic> {
         let expected_receipt = receipt_path.canonicalize().map_err(|_| io_error())?;
         // A removed leaf (or its parent directory) cannot be canonicalized.
@@ -1116,6 +1118,27 @@ impl AssetStore {
                         })
                     {
                         matched = true;
+                    } else if let Some(gains) = executable_gains.as_mut()
+                        && asset.bytes.is_some()
+                        && let Some(recorded) = &entry.after_permissions
+                        && recorded.gains_execute_only(&observed)
+                    {
+                        // Only the explicit claim asks for this: the file differs
+                        // from its record by the execute bit alone, which the
+                        // caller reports and re-records instead of accepting
+                        // silently.
+                        if !gains
+                            .iter()
+                            .any(|gain| gain.journal == **path && gain.path == entry.path)
+                        {
+                            gains.push(ExecutableGain {
+                                journal: (*path).clone(),
+                                path: entry.path.clone(),
+                                recorded: recorded.clone(),
+                                observed,
+                            });
+                        }
+                        matched = true;
                     } else {
                         incomplete = true;
                         if asset.bytes.is_some()
@@ -1206,7 +1229,11 @@ impl AssetStore {
                 after: Some(bytes),
             });
         }
-        Ok(RebasedJournals { records, changes })
+        Ok(RebasedJournals {
+            records,
+            changes,
+            gains: Vec::new(),
+        })
     }
 
     fn owned_matching_at(
@@ -1951,7 +1978,9 @@ pub(crate) fn rebase_path(path: &Path, recorded: &Path, current: &Path) -> Optio
 /// Journals re-anchored in memory, with the exact rewrites that persist them.
 pub(crate) struct RebasedJournals {
     records: Vec<ProofRecord>,
+    /// One rewrite per record, in the same order.
     changes: Vec<Change>,
+    gains: Vec<ExecutableGain>,
 }
 impl RebasedJournals {
     pub(crate) fn changes(&self) -> &[Change] {
@@ -1981,8 +2010,117 @@ impl RebasedJournals {
             asset,
             asset_digest,
             false,
+            None,
         )?
         .is_some())
+    }
+
+    /// `owned_pair`, except that an existing file whose record has no execute
+    /// bit and whose only difference is that it now has one is accepted: the
+    /// journal entry is re-recorded with the observed mode in the rewrite this
+    /// value already holds, and listed in `executable_gains`. Every other
+    /// permission difference stays the same refusal. Only the explicit claim
+    /// calls this; nothing is written here.
+    pub(crate) fn owned_pair_accepting_executable_gain(
+        &mut self,
+        initial_digest: &str,
+        receipt_path: &Path,
+        receipt: &Snapshot,
+        asset_path: &Path,
+        asset: &Snapshot,
+        asset_digest: Option<&str>,
+    ) -> Result<bool, Diagnostic> {
+        if receipt.bytes.is_none() || (asset.bytes.is_none() && asset_digest.is_none()) {
+            return Ok(false);
+        }
+        let mut gains = Vec::new();
+        if AssetStore::prove_pair(
+            &self.records,
+            initial_digest.to_owned(),
+            receipt_path,
+            receipt,
+            asset_path,
+            asset,
+            asset_digest,
+            false,
+            Some(&mut gains),
+        )?
+        .is_none()
+        {
+            return Ok(false);
+        }
+        for gain in gains {
+            let (index, (_, _, journal)) = self
+                .records
+                .iter_mut()
+                .enumerate()
+                .find(|(_, (path, _, _))| *path == gain.journal)
+                .ok_or_else(io_error)?;
+            let entry = journal
+                .entries
+                .iter_mut()
+                .find(|entry| entry.path == gain.path)
+                .ok_or_else(io_error)?;
+            entry.after_permissions = Some(gain.observed.clone());
+            if !journal.valid() {
+                return Err(error(
+                    Code::RollbackConflict,
+                    "A re-anchored transaction journal has invalid ownership state.",
+                ));
+            }
+            let bytes = serde_json::to_vec_pretty(&*journal).map_err(|_| io_error())?;
+            if bytes.len() > JOURNAL_LIMIT {
+                return Err(error(
+                    Code::InputLimit,
+                    "Transaction journal exceeds its size allowance.",
+                ));
+            }
+            self.changes[index].after = Some(bytes);
+            if !self
+                .gains
+                .iter()
+                .any(|known| known.journal == gain.journal && known.path == gain.path)
+            {
+                self.gains.push(gain);
+            }
+        }
+        // The re-recorded history must now prove the pair without any allowance.
+        self.owned_pair(
+            initial_digest,
+            receipt_path,
+            receipt,
+            asset_path,
+            asset,
+            asset_digest,
+        )
+    }
+
+    /// The permission records the claim re-recorded, as preview evidence.
+    pub(crate) fn executable_gains(&self) -> Vec<serde_json::Value> {
+        let mut gains: Vec<&ExecutableGain> = self.gains.iter().collect();
+        gains.sort_by(|a, b| (&a.path, &a.journal).cmp(&(&b.path, &b.journal)));
+        gains.into_iter().map(ExecutableGain::evidence).collect()
+    }
+}
+
+/// A recorded permission set that lacks every execute bit, for a file that has
+/// them now and differs in nothing else.
+pub(crate) struct ExecutableGain {
+    journal: PathBuf,
+    path: PathBuf,
+    recorded: PermissionRecord,
+    observed: PermissionRecord,
+}
+impl ExecutableGain {
+    fn evidence(&self) -> serde_json::Value {
+        serde_json::json!({
+            "path": self.path,
+            "journal": self.journal,
+            "recorded": self.recorded.description(),
+            "observed": self.observed.description(),
+            "change": "record_executable",
+            "note": "The record had no execute bit and the file has one now. The claim re-records the observed permissions in this transaction; it never changes file permissions.",
+        })
     }
 }
 
@@ -2155,6 +2293,21 @@ impl PermissionRecord {
                     if (recorded & 0o111 != 0) == (current & 0o111 != 0)
                         && current & 0o002 <= recorded & 0o002
                         && current & 0o7000 == recorded & 0o7000
+            )
+    }
+    /// Whether the only difference is the execute bit: this record has none and
+    /// `observed` has some, with every other mode bit and the read-only state
+    /// equal. A lost execute bit, a changed read, write, setuid, setgid or
+    /// sticky bit and an unknown mode are not.
+    fn gains_execute_only(&self, observed: &Self) -> bool {
+        cfg!(unix)
+            && self.readonly == observed.readonly
+            && matches!(
+                (self.unix_mode, observed.unix_mode),
+                (Some(recorded), Some(current))
+                    if recorded & 0o111 == 0
+                        && current & 0o111 != 0
+                        && recorded & !0o111 == current & !0o111
             )
     }
     /// The shape of a mode an ordinary new file gets under some umask: writable,
@@ -2786,6 +2939,34 @@ mod safe_path_diagnostic_tests {
         );
         assert_eq!(rebase_path(Path::new("/srv/ab/x"), recorded, current), None);
         assert_eq!(rebase_path(Path::new("/other/x"), recorded, current), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_gained_execute_bit_is_a_claimable_permission_difference() {
+        let record = |mode: u32| PermissionRecord {
+            readonly: Some(mode & 0o222 == 0),
+            unix_mode: Some(mode),
+        };
+        // 0644 -> 0755 and 0600 -> 0700 differ by execute bits alone.
+        assert!(record(0o644).gains_execute_only(&record(0o755)));
+        assert!(record(0o600).gains_execute_only(&record(0o700)));
+        assert!(record(0o644).gains_execute_only(&record(0o654)));
+        // Nothing changed, a lost or kept execute bit, or any other bit.
+        assert!(!record(0o644).gains_execute_only(&record(0o644)));
+        assert!(!record(0o755).gains_execute_only(&record(0o644)));
+        assert!(!record(0o755).gains_execute_only(&record(0o775)));
+        assert!(!record(0o644).gains_execute_only(&record(0o775)));
+        assert!(!record(0o644).gains_execute_only(&record(0o757)));
+        assert!(!record(0o444).gains_execute_only(&record(0o755)));
+        assert!(!record(0o644).gains_execute_only(&record(0o4755)));
+        assert!(!record(0o644).gains_execute_only(&record(0o1755)));
+        let unknown = PermissionRecord {
+            readonly: Some(false),
+            unix_mode: None,
+        };
+        assert!(!unknown.gains_execute_only(&record(0o755)));
+        assert!(!record(0o644).gains_execute_only(&unknown));
     }
 
     #[test]

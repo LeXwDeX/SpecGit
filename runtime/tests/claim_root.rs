@@ -706,6 +706,218 @@ fn a_git_hook_without_execute_permission_blocks_the_claim_until_restored() {
     }
 }
 
+/// Every proof-bearing journal under the checkout's private state.
+#[cfg(unix)]
+fn journals(root: &Path) -> Vec<PathBuf> {
+    tree(&root.join(".git/specgit-v2"))
+        .into_keys()
+        .filter(|path| path.file_name().is_some_and(|name| name == "journal.json"))
+        .map(|path| root.join(".git/specgit-v2").join(path))
+        .collect()
+}
+
+/// Rewrite the mode the history recorded for a hook, as an earlier SpecGit
+/// version or a hook saved without an execute bit leaves it. Returns how many
+/// journal entries were edited. The hook file itself is not touched.
+#[cfg(unix)]
+fn record_hook_mode(root: &Path, stage: &str, mode: u32) -> usize {
+    let mut edited = 0;
+    for journal in journals(root) {
+        let mut value: Value = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+        let mut touched = false;
+        for entry in value["entries"].as_array_mut().unwrap() {
+            let is_hook = entry["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with(&format!(".git/hooks/{stage}")));
+            if is_hook && entry["after_permissions"]["unix_mode"].is_u64() {
+                entry["after_permissions"]["unix_mode"] = json!(mode);
+                touched = true;
+                edited += 1;
+            }
+        }
+        if touched {
+            fs::write(&journal, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+        }
+    }
+    edited
+}
+
+/// The modes every journal currently records after writing the hook.
+#[cfg(unix)]
+fn recorded_hook_modes(root: &Path, stage: &str) -> Vec<u64> {
+    let mut modes = Vec::new();
+    for journal in journals(root) {
+        let value: Value = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+        for entry in value["entries"].as_array().unwrap() {
+            if entry["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with(&format!(".git/hooks/{stage}")))
+                && let Some(mode) = entry["after_permissions"]["unix_mode"].as_u64()
+            {
+                modes.push(mode);
+            }
+        }
+    }
+    modes
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hook_recorded_without_execute_permission_is_re_recorded_by_the_confirmed_claim() {
+    use std::os::unix::fs::PermissionsExt;
+    for stage in ["pre-commit", "pre-push"] {
+        let pair = Pair::new();
+        let hook = pair.copy.join(".git/hooks").join(stage);
+        let on_disk = fs::metadata(&hook).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(on_disk & 0o111, 0o111, "{stage} starts executable");
+        // The history recorded this hook as 0644; the file is executable now.
+        assert!(record_hook_mode(&pair.copy, stage, 0o644) > 0);
+
+        // The preview succeeds, lists the permission change as reviewed evidence
+        // and writes nothing.
+        let before = tree(&pair.copy);
+        let preview = pair.copy_run(&["setup", "--claim-root", "--dry-run"]);
+        assert_eq!(preview["ok"], true, "{stage}: {preview}");
+        assert_eq!(before, tree(&pair.copy), "the preview must write nothing");
+        assert_eq!(
+            fs::metadata(&hook).unwrap().permissions().mode() & 0o7777,
+            on_disk,
+            "the claim never chmods"
+        );
+        let changes = preview["evidence"]["permission_changes"]
+            .as_array()
+            .unwrap();
+        assert!(!changes.is_empty(), "{stage}: {preview}");
+        for change in changes {
+            assert!(
+                change["path"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(&format!(".git/hooks/{stage}")),
+                "{change}"
+            );
+            assert_eq!(change["change"], "record_executable", "{change}");
+            assert!(
+                change["recorded"]
+                    .as_str()
+                    .unwrap()
+                    .contains("unix_mode=0644"),
+                "{change}"
+            );
+            assert!(
+                change["observed"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("unix_mode={on_disk:04o}")),
+                "{change}"
+            );
+        }
+        let sha = preview["evidence"]["preview_sha256"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        // A digest that is not the reviewed one writes nothing.
+        let stale = pair.copy_run(&["setup", "--claim-root", "--expect", &"0".repeat(64)]);
+        assert_eq!(first_code(&stale), "concurrent_edit", "{stale}");
+        assert_eq!(before, tree(&pair.copy));
+
+        let claimed = pair.copy_run(&["setup", "--claim-root", "--expect", &sha]);
+        assert_eq!(claimed["ok"], true, "{stage}: {claimed}");
+        assert_eq!(claimed["status"], "claimed");
+        assert_eq!(
+            claimed["evidence"]["permission_changes"],
+            preview["evidence"]["permission_changes"]
+        );
+        assert_eq!(
+            fs::metadata(&hook).unwrap().permissions().mode() & 0o7777,
+            on_disk,
+            "the claim never chmods"
+        );
+        // The record now says what the file is, and every later command agrees.
+        assert!(
+            recorded_hook_modes(&pair.copy, stage)
+                .iter()
+                .all(|mode| *mode == u64::from(on_disk)),
+            "{:?}",
+            recorded_hook_modes(&pair.copy, stage)
+        );
+        for args in [
+            vec!["doctor", "--offline"],
+            vec!["setup", "--dry-run"],
+            vec!["init", "--provider", "github", "--mirror-claude"],
+        ] {
+            let report = pair.copy_run(&args);
+            assert_eq!(report["ok"], true, "{stage} {args:?}: {report}");
+        }
+
+        // Rolling the claim back restores the previous record and root.
+        let transaction = claimed["evidence"]["transaction"]["transaction"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let rolled = pair.copy_run(&["setup", "--claim-root", "--rollback", &transaction]);
+        assert_eq!(rolled["ok"], true, "{stage}: {rolled}");
+        assert!(
+            recorded_hook_modes(&pair.copy, stage)
+                .iter()
+                .all(|mode| *mode == 0o644),
+            "{:?}",
+            recorded_hook_modes(&pair.copy, stage)
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn any_other_permission_difference_on_a_recorded_hook_still_blocks_the_claim() {
+    use std::os::unix::fs::PermissionsExt;
+    // (mode the history recorded, mode the hook has now)
+    let cases: [(&str, u32, u32); 5] = [
+        // another bit changed besides the execute bit
+        ("group write gained", 0o644, 0o775),
+        ("read-only state differs", 0o444, 0o755),
+        ("setuid gained", 0o644, 0o4755),
+        // the record is executable already: the existing exact comparison
+        ("execute bits differ", 0o755, 0o744),
+        ("recorded executable, now narrower", 0o775, 0o755),
+    ];
+    for (label, recorded, observed) in cases {
+        let pair = Pair::new();
+        let stage = "pre-commit";
+        let hook = pair.copy.join(".git/hooks").join(stage);
+        assert!(record_hook_mode(&pair.copy, stage, recorded) > 0);
+        fs::set_permissions(&hook, fs::Permissions::from_mode(observed)).unwrap();
+        let bytes = fs::read(&hook).unwrap();
+        let sha = {
+            // A refusal has no preview digest; use a well-formed stale one.
+            "0".repeat(64)
+        };
+        for args in [
+            vec!["setup", "--claim-root", "--dry-run"],
+            vec!["setup", "--claim-root", "--expect", sha.as_str()],
+        ] {
+            assert_refused_unchanged(&pair, &args);
+            let report = pair.copy_run(&args);
+            let message = report["diagnostics"][0]["message"].as_str().unwrap();
+            assert!(
+                message.contains("Recorded permissions do not match"),
+                "{label}: {report}"
+            );
+            assert!(
+                report["evidence"]["permission_changes"].is_null(),
+                "{label}"
+            );
+        }
+        assert_eq!(fs::read(&hook).unwrap(), bytes, "{label}");
+        assert_eq!(
+            fs::metadata(&hook).unwrap().permissions().mode() & 0o7777,
+            observed,
+            "{label}: the hook permissions are untouched"
+        );
+    }
+}
+
 #[test]
 fn a_git_hook_with_a_non_shell_shebang_blocks_the_claim_until_restored() {
     for stage in ["pre-commit", "pre-push"] {

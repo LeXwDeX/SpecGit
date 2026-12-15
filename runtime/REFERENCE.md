@@ -1379,7 +1379,7 @@ specgit setup --claim-root --rollback <transaction>
 
 `--dry-run` plans and reports without writes or locks; its evidence carries
 `recorded_root`, `current_root`, the verified assets, the exact records to
-rewrite and a `preview_sha256`. `--claim-root` alone is rejected: apply needs
+rewrite, any `permission_changes` and a `preview_sha256`. `--claim-root` alone is rejected: apply needs
 the reviewed digest, and a stale digest is `concurrent_edit` with no write.
 The apply plan is recomputed under the native guard serialization and the
 asset-store lock and must produce the same digest.
@@ -1401,6 +1401,19 @@ transaction. Before writing it proves, against the re-anchored records, that:
   Unix, is executable (the check `doctor` applies); a hook without an execute
   bit is refused with the hook named and the fix (`chmod +x`), as is a hook
   whose first line is not a supported shell shebang (restore `#!/bin/sh`);
+- on Unix, a setup guard hook whose transaction history records it without any
+  execute bit (for example `0644`) but which is executable now is accepted only
+  when nothing else differs: the other mode bits, including the read-only state,
+  group and other write and setuid, setgid and sticky, equal the record. The
+  preview lists it in `permission_changes` (`path`, `journal`, `recorded`,
+  `observed`, `change: "record_executable"`), which `preview_sha256` covers, so
+  `--expect` confirms exactly that change; the apply re-records the observed mode
+  in that hook's journal entry inside the same transaction, and `--rollback`
+  restores the earlier record. The claim never changes a file's permissions, and
+  `permission_changes` is empty when none applies. A lost execute bit, a changed
+  read-only state, group or other write, special bit or any other
+  difference stays `ownership_conflict` with no write, and every other command
+  (`init`, `setup`, `doctor`, `remove`) keeps its permission check;
 - a setup guard receipt and each of its hooks are provable from the re-anchored
   transaction history (the proof the next refresh demands), so a receipt whose
   digest no recorded transaction wrote, such as an edited `generation`, is
@@ -1435,7 +1448,8 @@ that hold the root: `agent-assets/ownership.json` (root, guidance roots and
 host settings paths), `setup-guard-hooks.json` and `guard-hooks.json` (hook
 paths), and every proof-bearing (committed, or rolled back while retaining
 entries) transaction `journal.json` under `assets`,
-`agent-assets` and the legacy guard store `transactions` (entry paths). Skills, guidance, host
+`agent-assets` and the legacy guard store `transactions` (entry paths, and the
+recorded mode of a hook listed in `permission_changes`). Skills, guidance, host
 settings, Git hooks, other hooks, manual edits and unrelated directories are not
 touched; hook executable paths are refreshed later by ordinary `doctor`.
 
