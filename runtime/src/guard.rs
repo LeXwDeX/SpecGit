@@ -499,10 +499,15 @@ pub(crate) async fn plan_named_with_executable(
                 match mode {
                     // The owner may already execute it: leave the mode alone.
                     Some(mode) if mode & 0o100 != 0 => {}
-                    // Only group or other users may execute it, but Git runs a
-                    // hook as its owner: add the owner's execute bit and nothing else.
+                    // A hook this project has not recorded yet that only group or
+                    // other users may execute: Git runs a hook as its owner, so add
+                    // the owner's execute bit and nothing else. A recorded hook keeps
+                    // its mode, because the record and the file must stay equal.
                     Some(mode) if mode & 0o111 != 0 => {
-                        change.permissions = Some(std::fs::Permissions::from_mode(mode | 0o100));
+                        if old.is_none() {
+                            change.permissions =
+                                Some(std::fs::Permissions::from_mode(mode | 0o100));
+                        }
                     }
                     // No execute bit at all, or a new file: an ordinary 0755 script.
                     _ => change.permissions = Some(std::fs::Permissions::from_mode(0o755)),
@@ -1626,6 +1631,11 @@ fn executable_only_by_others(snapshot: &Snapshot) -> bool {
     }
 }
 
+/// The remedy for a hook without the owner's execute bit. Doctor runs this check
+/// before it proves ownership, so it covers both causes: a hook changed after it
+/// was recorded, and a record that never had the owner's bit.
+const OWNER_EXECUTE_REMEDY: &str = "Git runs a hook as its owner. If the hook was changed after SpecGit recorded it, restore the owner's execute permission with `chmod u+x` on that file. If the record itself lacks the owner's execute bit (left by an older version), run `specgit setup --remove-hook-purpose guard`, then `chmod u+x` on that file, then `specgit setup --hook-purpose guard` (for a guard installed with `specgit guard --install`, use `specgit guard --uninstall` and `specgit guard --install`). Nothing was changed.";
+
 /// The diagnostic for a recorded hook that Git would not run.
 fn hook_not_runnable(stage: &str, path: &Path, snapshot: &Snapshot) -> Diagnostic {
     let reason = if executable_only_by_others(snapshot) {
@@ -1640,7 +1650,7 @@ fn hook_not_runnable(stage: &str, path: &Path, snapshot: &Snapshot) -> Diagnosti
             "The recorded Git {stage} hook {reason}: {}.",
             path.display()
         ),
-        "Restore the owner's execute permission explicitly, for example `chmod u+x` on that file, then run doctor again.",
+        OWNER_EXECUTE_REMEDY,
     )
 }
 
@@ -1752,7 +1762,7 @@ pub(crate) fn rebased_receipts(
                         moved.display()
                     ),
                     if executable_only_by_others(&current_hook) {
-                        "Nothing was changed. Restore the owner's execute permission (for example `chmod u+x` on that file), then preview the claim again."
+                        "Nothing was changed. Git runs a hook as its owner: restore the owner's execute permission (`chmod u+x` on that file), then preview the claim again. If the history itself records the hook without the owner's execute bit (left by an older version), repair it in the original checkout first: `specgit setup --remove-hook-purpose guard`, `chmod u+x` on the hook, `specgit setup --hook-purpose guard`, then copy the repository again."
                     } else {
                         "Nothing was changed. Restore its execute permission (for example `chmod +x` on that file), then preview the claim again."
                     },
@@ -2278,7 +2288,7 @@ async fn setup_plan_inner(
                             "The borrowed guard is not executable. The Git {stage} hook {}: {reason}.",
                             path.display()
                         ),
-                        "Nothing was changed. Restore the owner's execute permission (for example `chmod u+x` on that file) in the guard owner's hooks, then run setup again.",
+                        OWNER_EXECUTE_REMEDY,
                     ));
                 }
             }

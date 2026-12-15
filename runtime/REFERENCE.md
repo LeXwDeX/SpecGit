@@ -1645,12 +1645,21 @@ when the owner's execute bit (`0100`) is set: `0644`, `0654`, `0645` and `0655`
 are not, `0744`, `0755` and `0775` are. `doctor` reports a recorded hook that is
 not runnable as an `unknown` guard check with an `error` diagnostic that names
 the hook and, for a group- or other-only execute bit, says Git runs hooks as the
-file owner and will skip it; the remedy is `chmod u+x` on that file (doctor
-changes nothing), and a setup in a linked worktree that would borrow such a
-guard, and `setup --claim-root`, refuse it the same way. Installation makes a
-hook without any execute bit `0755`, adds only the owner's execute bit to a
-hook that only its group or other users may execute (`0654` becomes `0754`), and
-leaves a hook the owner can already execute unchanged. Non-Unix platforms are not
+file owner and will skip it; a setup in a linked worktree that would borrow such
+a guard, and `setup --claim-root`, refuse it the same way. Doctor changes
+nothing and judges runnability before it proves ownership, so the remedy covers
+both causes. A hook changed after it was recorded (the record holds the owner's
+execute bit) is repaired by restoring the recorded mode, for example `chmod u+x`.
+A record that itself lacks the owner's execute bit (left by an earlier version)
+differs from the file after `chmod u+x` alone and ends in `ownership_conflict`:
+run `setup --remove-hook-purpose guard`, `chmod u+x` on each named hook, then
+`setup --hook-purpose guard` (for `guard --install`, `guard --uninstall`,
+`chmod u+x`, `guard --install`). Setup and `guard --install` make a hook without
+any execute bit `0755` and, for a hook they have not recorded before that only its
+group or other users may execute, add only the owner's execute bit (`0654`
+becomes `0754`). A hook that is already recorded keeps its mode, so the record
+and the file stay equal, as does a hook the owner can already execute.
+Non-Unix platforms are not
 judged. A pre-push input read
 failure blocks the push; clean EOF is accepted as an empty update list. The
 local and remote branch of every guarded update must both match the selected
