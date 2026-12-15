@@ -312,6 +312,7 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
 
     // 3. The setup Git guard receipt.
     let mut forget_guard = false;
+    let mut keep_guard = false;
     if let Some(guard) = crate::guard::forget_missing(&state_root, hook_root)? {
         dependencies.extend(guard.dependencies);
         blockers.extend(guard.blockers);
@@ -330,6 +331,7 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
                 "reason": "both_hooks_gone",
             }));
         } else if guard.intact {
+            keep_guard = true;
             kept.push(json!({"kind":"git_guard","path":guard.path,"hooks":guard.stages}));
         }
     }
@@ -357,9 +359,12 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
     }
     for host in &forget_hosts {
         if let Some(recorded) = purposes.get_mut(host) {
-            // Hooks of an older receipt also named the guard; they go with it.
-            if receipt.version < 4 {
-                recorded.clear();
+            // Hooks of an older receipt also named the guard; they go with it,
+            // unless the Git guard is kept intact: dropping its only purpose
+            // would make the next setup or `doctor --fix` retire a guard the
+            // preview reports as kept.
+            if receipt.version < 4 && !keep_guard {
+                recorded.remove(&HookPurpose::Guard);
             }
             recorded.remove(&HookPurpose::Context);
         }

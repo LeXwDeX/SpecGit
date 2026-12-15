@@ -949,26 +949,10 @@ fn the_remaining_receipt_matches_removing_the_purposes_from_intact_entries() {
 #[test]
 fn older_receipts_decode_after_forgetting_and_the_guard_is_not_installed_again() {
     for version in [3, 2] {
-        let pair = Pair::new();
+        let pair = Pair::with_claude_md();
         let dir = pair.original.clone();
-        // Recreate the shape an older writer left: hooks only, purposes derived
-        // from their events, no read-only registration before version 5.
-        let path = dir.join(".git/specgit-v2/agent-assets/ownership.json");
-        let mut value = read_json(&path);
-        value["version"] = json!(version);
-        let object = value.as_object_mut().unwrap();
-        object.remove("purposes");
-        object.remove("readonly_permissions");
-        if version < 3 {
-            object.remove("generation");
-        }
-        fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
-        let healthy = pair.run(&dir, &["doctor", "--offline"]);
-        if healthy["ok"] != true {
-            // The fixture cannot present this shape as a healthy older receipt.
-            continue;
-        }
-        clean_by_hand(&dir, false);
+        downgrade_receipt(&pair, &dir, version);
+        clean_by_hand(&dir, true);
         let done = pair.forget(&dir);
         assert_eq!(done["ok"], true, "v{version}: {done}");
         let after = receipt(&dir);
@@ -984,6 +968,76 @@ fn older_receipts_decode_after_forgetting_and_the_guard_is_not_installed_again()
         let again = pair.forget_preview(&dir);
         assert_eq!(again["ok"], false, "v{version}: nothing is left to forget");
     }
+}
+
+#[test]
+fn forgetting_older_host_hooks_keeps_the_guard_purpose_of_an_intact_git_guard() {
+    for version in [3, 2] {
+        let pair = Pair::with_claude_md();
+        let dir = pair.original.clone();
+        downgrade_receipt(&pair, &dir, version);
+        // Only the host registrations are gone; both Git guard hooks stay intact.
+        fs::write(dir.join(".claude/settings.json"), "{\"theme\": \"dark\"}\n").unwrap();
+        fs::write(dir.join(".codex/hooks.json"), "{\"hooks\": {}}\n").unwrap();
+        let done = pair.forget(&dir);
+        assert_eq!(done["ok"], true, "v{version}: {done}");
+        assert!(
+            done["evidence"]["kept"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|kept| kept["kind"] == "git_guard"),
+            "v{version}: {done}"
+        );
+        let after = receipt(&dir);
+        assert!(
+            after["purposes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|purposes| purposes.as_array().unwrap().contains(&json!("guard"))),
+            "v{version}: the kept guard keeps its purpose: {after}"
+        );
+        let setup = pair.run(&dir, &["setup", "--dry-run"]);
+        assert_eq!(
+            setup["evidence"]["native_guard"]["selected"], true,
+            "v{version}: {setup}"
+        );
+        let doctor = pair.run(&dir, &["doctor", "--offline"]);
+        assert_eq!(doctor["ok"], true, "v{version}: {doctor}");
+    }
+}
+
+/// Recreate the shape an older writer left: hooks only, purposes derived from
+/// their events, no read-only registration before version 5 and no
+/// installation identity before version 3. Before version 4 Claude records its
+/// own CLAUDE.md block, so callers use `Pair::with_claude_md`. The receipt is
+/// written through a real ownership transaction, as doctor verifies the
+/// journal as well as the receipt bytes, and the result must be healthy.
+fn downgrade_receipt(pair: &Pair, dir: &Path, version: u64) {
+    let private = dir.join(".git/specgit-v2/agent-assets");
+    let path = private.join("ownership.json");
+    let mut value = read_json(&path);
+    value["version"] = json!(version);
+    let object = value.as_object_mut().unwrap();
+    object.remove("purposes");
+    object.remove("readonly_permissions");
+    if version < 3 {
+        object.remove("generation");
+    }
+    specgit::assets::AssetStore::lock(
+        &private,
+        &[dir.to_path_buf(), private.clone()],
+        std::time::Duration::from_secs(2),
+    )
+    .unwrap()
+    .apply(vec![
+        specgit::assets::Change::new(path, Some(serde_json::to_vec_pretty(&value).unwrap()))
+            .unwrap(),
+    ])
+    .unwrap();
+    let healthy = pair.run(dir, &["doctor", "--offline"]);
+    assert_eq!(healthy["ok"], true, "v{version}: {healthy}");
 }
 
 #[test]

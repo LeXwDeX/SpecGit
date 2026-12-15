@@ -1528,7 +1528,9 @@ transaction) and a receipt of version 2 or newer.
 The transaction rewrites only `agent-assets/ownership.json` and removes
 `setup-guard-hooks.json` when the guard is forgotten; no project file is
 written and manual content and user hooks stay byte for byte. Forgetting a host
-removes its `context` purpose and its registration; forgetting the guard removes
+removes its `context` purpose and its registration (before version 4 its hooks
+also implied `guard`, which goes with them unless the Git guard is kept intact,
+so a kept guard is never retired later); forgetting the guard removes
 the `guard` purpose from every host, so a later `init`, `setup` or `doctor` does
 not install it again. The remaining receipt is the one
 `--remove-hook-purpose guard|context` leaves for intact entries (version 4, or 5
