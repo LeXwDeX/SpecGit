@@ -909,6 +909,9 @@ impl AssetStore {
         // reported ahead of unrelated journal damage.
         receipt_path.canonicalize().map_err(|_| io_error())?;
         safe_path(asset_path)?;
+        if asset.bytes.is_some() {
+            asset_path.canonicalize().map_err(|_| io_error())?;
+        }
         let records = Self::load_proof_records(roots)?;
         Self::prove_pair(
             &records,

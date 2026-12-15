@@ -157,7 +157,7 @@ fn scan_for_recorded_root(
 /// Read-only: decide whether the receipt can be claimed and compute the exact
 /// rewrites. Every check runs against the re-anchored records, so a claim that
 /// passes here leaves a state `init`, `setup` and `doctor` can prove.
-fn plan(root: &Path, git_dir: &Path) -> Result<Plan, Diagnostic> {
+fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnostic> {
     assets::safe_path(root)?;
     assets::safe_path(git_dir)?;
     let state_root = git_dir.join("specgit-v2");
@@ -173,7 +173,9 @@ fn plan(root: &Path, git_dir: &Path) -> Result<Plan, Diagnostic> {
     let recorded_receipt = decode(bytes)?;
     let recorded = recorded_receipt.root.clone();
     assets::safe_path(&recorded)?;
-    if crate::project::same_root(&recorded, root)? {
+    // A recorded root that no longer resolves (a moved checkout on Windows)
+    // is a different root, which is exactly what a claim re-anchors.
+    if crate::project::same_root(&recorded, root).unwrap_or(false) {
         return Err(Diagnostic::input(
             "The project integration receipt already belongs to this root; there is nothing to claim.",
         ));
@@ -207,7 +209,7 @@ fn plan(root: &Path, git_dir: &Path) -> Result<Plan, Diagnostic> {
     let old_digest = snapshot.digest().expect("present receipt");
 
     let journals = AssetStore::rebase_journals(&proof_stores(&state_root), &recorded, root)?;
-    let guard_receipts = crate::guard::rebased_receipts(&state_root, &recorded, root)?;
+    let guard_receipts = crate::guard::rebased_receipts(&state_root, &recorded, root, hook_root)?;
 
     // The remainder of the receipt must match the disk exactly and be provable
     // from the re-anchored history, the same proof refresh will later perform.
@@ -441,7 +443,7 @@ async fn execute(
                 Diagnostic::input("That transaction did not replace the project receipt.")
             })?;
         let earlier = decode(&restored)?;
-        if crate::project::same_root(&earlier.root, &root)? {
+        if crate::project::same_root(&earlier.root, &root).unwrap_or(false) {
             return Err(Diagnostic::input(
                 "That transaction is not a receipt-root claim; use setup --rollback for it.",
             ));
@@ -477,7 +479,10 @@ async fn execute(
         }));
     }
 
-    let first = plan(&root, &git_dir)?;
+    // Git resolves the hooks path from configuration that the copy carried
+    // over; an absolute path may still point into the recorded root.
+    let hook_root = crate::config::worktree::hooks(process, &root).await?;
+    let first = plan(&root, &git_dir, &hook_root)?;
     let preview = digest(&first.evidence)?;
     let mut evidence = first.evidence.clone();
     evidence["preview_sha256"] = json!(preview);
@@ -507,7 +512,8 @@ async fn execute(
         std::slice::from_ref(&first.state_root),
         Duration::from_secs(2),
     )?;
-    let locked = plan(&root, &git_dir)?;
+    let hook_root_locked = crate::config::worktree::hooks(process, &root).await?;
+    let locked = plan(&root, &git_dir, &hook_root_locked)?;
     if digest(&locked.evidence)? != preview {
         return Err(Diagnostic::new(
             Code::ConcurrentEdit,

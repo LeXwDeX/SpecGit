@@ -58,7 +58,9 @@ fn read(root: &Path, private: &Path) -> Result<(Snapshot, ProjectReceipt), Diagn
         let mut r = crate::project_receipt::decode(bytes)?;
         assets::safe_path(&r.root)?;
         assets::safe_path(root)?;
-        if !crate::project::same_root(&r.root, root)? {
+        // A recorded root that no longer resolves (a moved checkout on
+        // Windows) is a different root: name both and offer the claim.
+        if !crate::project::same_root(&r.root, root).unwrap_or(false) {
             return Err(Diagnostic::receipt_root_conflict(&r.root, root));
         }
         // The receipt records the root spelling used at installation. Git may

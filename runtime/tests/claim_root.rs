@@ -591,6 +591,26 @@ fn an_interrupted_transaction_blocks_the_claim() {
 }
 
 #[test]
+fn a_hooks_path_that_still_points_into_the_recorded_root_blocks_the_claim() {
+    let pair = Pair::new();
+    // The copied Git configuration keeps an absolute hooks path into the
+    // original checkout, so Git would keep running the original's hooks.
+    let hooks = pair.original.join(".git/hooks");
+    git(
+        &pair.copy,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+    assert_refused_unchanged(&pair, &["setup", "--claim-root", "--dry-run"]);
+    let report = pair.copy_run(&["setup", "--claim-root", "--dry-run"]);
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("effective hooks path of this checkout")),
+        "{report}"
+    );
+}
+
+#[test]
 fn a_linked_worktree_is_not_claimable() {
     let pair = Pair::new();
     let linked = pair.copy.parent().unwrap().join("linked");

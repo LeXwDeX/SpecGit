@@ -1612,11 +1612,14 @@ fn read_dependency(path: &Path) -> Result<Change, Diagnostic> {
 /// Re-anchor the hook receipts of a verified copy. Each recorded hook path
 /// moves from the recorded root to the current one, and the current hook file
 /// must still contain the recorded managed block exactly once. A hook outside
-/// the recorded root (an external hooks directory) is never re-anchored.
+/// the recorded root (an external hooks directory) is never re-anchored, and
+/// the moved path must be the hook Git now runs (`hook_root`), as the guard
+/// planner requires on the next refresh.
 pub(crate) fn rebased_receipts(
     private: &Path,
     recorded: &Path,
     current: &Path,
+    hook_root: &Path,
 ) -> Result<Vec<Change>, Diagnostic> {
     let refuse = |message: &str| {
         Diagnostic::new(
@@ -1643,6 +1646,11 @@ pub(crate) fn rebased_receipts(
             let moved = assets::rebase_path(&hook.path, recorded, current).ok_or_else(|| {
                 refuse("A recorded Git hook lies outside the recorded project root.")
             })?;
+            if moved != hook_root.join(stage) {
+                return Err(refuse(
+                    "A recorded Git hook no longer matches the effective hooks path of this checkout.",
+                ));
+            }
             let current_hook = Snapshot::read(&moved)?;
             let present = current_hook.bytes.as_deref().is_some_and(|contents| {
                 valid_block(stage, &hook.block)
