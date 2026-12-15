@@ -48,28 +48,50 @@ fn describe(change: &Change) -> Value {
     })
 }
 
-/// Transaction stores whose journals can prove an asset. A shared custody
-/// namespace is outside the claim.
+/// Transaction stores whose journals can prove an asset: the shared init/setup
+/// store, the earlier setup store and the legacy guard store, whose journals
+/// live in `transactions/transactions`. A shared custody namespace is outside
+/// the claim.
 fn proof_stores(state_root: &Path) -> Vec<PathBuf> {
     vec![
         state_root.join("assets"),
         state_root.join("agent-assets"),
-        state_root.to_owned(),
+        state_root.join("transactions"),
     ]
+}
+
+/// A path as it appears verbatim and inside a JSON string.
+fn path_needles(path: &Path) -> [Vec<u8>; 2] {
+    let raw = path.to_string_lossy().into_owned();
+    let escaped = serde_json::to_string(&raw).expect("strings are JSON serializable");
+    let escaped = escaped[1..escaped.len() - 1].to_owned();
+    [raw.into_bytes(), escaped.into_bytes()]
 }
 
 /// Anything that still names the recorded root is a record the claim does not
 /// understand. Transaction directories are excluded: their journals are
 /// re-anchored explicitly and their backups preserve earlier bytes on purpose.
+/// An occurrence that is the start of the current root (a copy named after the
+/// original, such as `proj` and `proj-copy`) names the current root instead.
 fn scan_for_recorded_root(
     state_root: &Path,
     recorded: &Path,
+    current: &Path,
     handled: &BTreeSet<PathBuf>,
 ) -> Result<(), Diagnostic> {
-    let raw = recorded.to_string_lossy().into_owned();
-    let escaped = serde_json::to_string(&raw).expect("strings are JSON serializable");
-    let escaped = escaped[1..escaped.len() - 1].to_owned();
-    let needles = [raw.into_bytes(), escaped.into_bytes()];
+    let needles = path_needles(recorded);
+    let current_needles = path_needles(current);
+    let names_recorded = |bytes: &[u8]| {
+        needles
+            .iter()
+            .zip(&current_needles)
+            .any(|(needle, current)| {
+                bytes.windows(needle.len()).enumerate().any(|(at, window)| {
+                    window == needle.as_slice()
+                        && !(current.len() > needle.len() && bytes[at..].starts_with(current))
+                })
+            })
+    };
     let transactions: BTreeSet<PathBuf> = proof_stores(state_root)
         .into_iter()
         .map(|store| store.join("transactions"))
@@ -107,7 +129,11 @@ fn scan_for_recorded_root(
                     "The SpecGit state directory contains a non-regular file.",
                 ));
             }
-            if handled.contains(&path) {
+            // Asset-store lock files hold only the fixed SpecGit marker, and the
+            // claim holds some of them; Windows locks forbid a second reader.
+            if handled.contains(&path)
+                || path.file_name().is_some_and(|name| name == ".specgit-lock")
+            {
                 continue;
             }
             if metadata.len() > SCAN_FILE_LIMIT {
@@ -117,10 +143,7 @@ fn scan_for_recorded_root(
             }
             let bytes =
                 std::fs::read(&path).map_err(|_| refuse("A SpecGit state file cannot be read."))?;
-            if needles
-                .iter()
-                .any(|needle| bytes.windows(needle.len()).any(|window| window == needle))
-            {
+            if names_recorded(&bytes) {
                 return Err(refuse(&format!(
                     "An unrecognized SpecGit state file still names the recorded root: {}.",
                     path.display()
@@ -308,7 +331,7 @@ fn plan(root: &Path, git_dir: &Path) -> Result<Plan, Diagnostic> {
         ));
     }
     let handled: BTreeSet<PathBuf> = changes.iter().map(|change| change.path.clone()).collect();
-    scan_for_recorded_root(&state_root, &recorded, &handled)?;
+    scan_for_recorded_root(&state_root, &recorded, root, &handled)?;
 
     let evidence = json!({
         "scope": "project",
@@ -421,6 +444,25 @@ async fn execute(
         if crate::project::same_root(&earlier.root, &root)? {
             return Err(Diagnostic::input(
                 "That transaction is not a receipt-root claim; use setup --rollback for it.",
+            ));
+        }
+        // Every proof-bearing journal other than the claim was re-anchored by
+        // it. A later committed transaction names the current root; restoring
+        // the recorded root would leave it unprovable and block a new claim.
+        let rewritten: BTreeSet<PathBuf> = store.rollback_paths(id)?.into_iter().collect();
+        let own = store_path
+            .join("transactions")
+            .join(id)
+            .join("journal.json");
+        if AssetStore::proof_journal_paths(&proof_stores(&state_root))?
+            .iter()
+            .any(|journal| *journal != own && !rewritten.contains(journal))
+        {
+            return Err(Diagnostic::new(
+                Code::RollbackConflict,
+                "setup",
+                "A later transaction depends on the claimed root; the claim cannot be rolled back.",
+                "Keep the claim, or first roll back every later transaction, newest first, then roll back the claim.",
             ));
         }
         let applied = store.rollback(id)?;

@@ -50,6 +50,10 @@ fn copy_tree(from: &Path, to: &Path) {
 impl Pair {
     /// Directory A completes `init`; the whole repository is then copied to B.
     fn new() -> Self {
+        Self::with_copy_name("copy")
+    }
+
+    fn with_copy_name(copy: &str) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path().canonicalize().unwrap();
         let original = base.join("original");
@@ -85,7 +89,7 @@ impl Pair {
         }
         let pair = Self {
             _temp: temp,
-            copy: base.join("copy"),
+            copy: base.join(copy),
             original,
             state,
             bin,
@@ -354,6 +358,42 @@ fn claim_requires_preview_and_exact_digest_then_init_and_doctor_succeed() {
 }
 
 #[test]
+fn a_copy_whose_name_extends_the_original_is_claimed_by_whole_components() {
+    // `original-2` starts with the recorded root's spelling: the claim must
+    // re-anchor whole path components, and current-root paths are not stale.
+    let pair = Pair::with_copy_name("original-2");
+    let sha = pair.preview();
+    let claimed = pair.copy_run(&["setup", "--claim-root", "--expect", &sha]);
+    assert_eq!(claimed["ok"], true, "{claimed}");
+    assert_eq!(
+        claimed["evidence"]["current_root"].as_str().unwrap(),
+        pair.copy.to_str().unwrap()
+    );
+    let doctor = pair.copy_run(&["doctor", "--offline"]);
+    assert_eq!(doctor["ok"], true, "{doctor}");
+    let original_doctor = pair.run(&pair.original, &["doctor", "--offline"]);
+    assert_eq!(original_doctor["ok"], true, "{original_doctor}");
+    let init = pair.copy_run(&["init", "--provider", "github", "--mirror-claude"]);
+    assert_eq!(init["ok"], true, "{init}");
+
+    let old = pair.original.to_string_lossy().into_owned();
+    let new = pair.copy.to_string_lossy().into_owned();
+    for (path, bytes) in tree(&pair.copy.join(".git/specgit-v2")) {
+        if path.components().any(|c| c.as_os_str() == "transactions")
+            && path.file_name().is_some_and(|n| n != "journal.json")
+        {
+            continue; // backups preserve earlier bytes on purpose
+        }
+        let text = String::from_utf8_lossy(&bytes).replace(&new, "");
+        assert!(
+            !text.contains(&old),
+            "{} still names the old root",
+            path.display()
+        );
+    }
+}
+
+#[test]
 fn rollback_restores_the_unclaimed_state() {
     let pair = Pair::new();
     let before = tree(&pair.copy);
@@ -393,6 +433,40 @@ fn rollback_restores_the_unclaimed_state() {
     // The same claim can be applied again.
     let again = pair.copy_run(&["setup", "--claim-root", "--expect", &pair.preview()]);
     assert_eq!(again["ok"], true, "{again}");
+}
+
+#[test]
+fn rollback_refuses_after_a_later_transaction_in_the_claimed_root() {
+    let pair = Pair::new();
+    let sha = pair.preview();
+    let claimed = pair.copy_run(&["setup", "--claim-root", "--expect", &sha]);
+    assert_eq!(claimed["ok"], true, "{claimed}");
+    let transaction = claimed["evidence"]["transaction"]["transaction"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let journals = pair.copy.join(".git/specgit-v2/assets/transactions");
+    let count = || fs::read_dir(&journals).unwrap().count();
+    let before = count();
+    // A later commit in the claimed root records current-root paths.
+    let skill = pair.copy.join(".agents/skills/specgit-native/SKILL.md");
+    fs::remove_file(&skill).unwrap();
+    let init = pair.copy_run(&["init", "--provider", "github", "--mirror-claude"]);
+    assert_eq!(init["ok"], true, "{init}");
+    assert!(skill.exists());
+    assert!(count() > before, "init must commit a later transaction");
+    let snapshot = tree(&pair.copy);
+
+    let rolled = pair.copy_run(&["setup", "--claim-root", "--rollback", &transaction]);
+    assert_eq!(rolled["ok"], false, "{rolled}");
+    assert_eq!(first_code(&rolled), "rollback_conflict", "{rolled}");
+    assert_eq!(
+        snapshot,
+        tree(&pair.copy),
+        "a refused rollback writes nothing"
+    );
+    let doctor = pair.copy_run(&["doctor", "--offline"]);
+    assert_eq!(doctor["ok"], true, "{doctor}");
 }
 
 #[test]

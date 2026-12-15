@@ -976,6 +976,14 @@ impl AssetStore {
         Ok(records)
     }
 
+    /// Journal paths of every proof-bearing transaction in `roots`.
+    pub(crate) fn proof_journal_paths(roots: &[PathBuf]) -> Result<Vec<PathBuf>, Diagnostic> {
+        Ok(Self::load_proof_records(roots)?
+            .into_iter()
+            .map(|(path, _, _)| path)
+            .collect())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn prove_pair(
         records: &[ProofRecord],

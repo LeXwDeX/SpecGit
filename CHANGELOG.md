@@ -10,7 +10,7 @@ and [release procedure](runtime/distribution/README.md).
 - **Compatibility changes.**
   - `setup` gains `--claim-root` and `--expect`; no existing flag, input or output changes. `--claim-root` conflicts with the agent, hook, permission and uninstall selectors, and `--expect` needs `--claim-root` and conflicts with `--dry-run` and `--rollback`.
   - The message of the root-mismatch `ownership_conflict` is no longer a fixed sentence: it embeds the two roots as JSON strings.
-  - A claim transaction must be undone with `setup --claim-root --rollback <transaction>`; the generic `setup --rollback` refuses it because the restored receipt belongs to another root. A claim cannot be rolled back once a later transaction changed the receipt.
+  - A claim transaction must be undone with `setup --claim-root --rollback <transaction>`; the generic `setup --rollback` refuses it because the restored receipt belongs to another root. A claim cannot be rolled back (`rollback_conflict`, no write) once any later transaction was committed in the claimed root; roll those back first, newest first.
 
 # 2.25.3
 

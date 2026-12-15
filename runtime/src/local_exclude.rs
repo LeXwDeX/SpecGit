@@ -168,7 +168,9 @@ async fn recorded_skills(process: &Process, root: &Path) -> Result<Vec<String>, 
     let bytes = std::fs::read(&receipt).map_err(|error| receipt_read_conflict(&error))?;
     let parsed = crate::project_receipt::decode(&bytes).map_err(|_| receipt_conflict())?;
     if !crate::project::same_root(&parsed.root, root).map_err(|_| receipt_conflict())? {
-        return Err(Diagnostic::receipt_root_conflict(&parsed.root, root));
+        let mut conflict = Diagnostic::receipt_root_conflict(&parsed.root, root);
+        conflict.operation = "local_exclude".into();
+        return Err(conflict);
     }
     Ok(parsed.skills.into_keys().collect())
 }

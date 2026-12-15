@@ -1400,14 +1400,15 @@ rewrites, in one native transaction (at most 100 records), exactly the records
 that hold the root: `agent-assets/ownership.json` (root, guidance roots and
 host settings paths), `setup-guard-hooks.json` and `guard-hooks.json` (hook
 paths), and every committed transaction `journal.json` under `assets`,
-`agent-assets` and the state root (entry paths). Skills, guidance, host
+`agent-assets` and the legacy guard store `transactions` (entry paths). Skills, guidance, host
 settings, Git hooks, other hooks, manual edits and unrelated directories are not
 touched; hook executable paths are refreshed later by ordinary `doctor`.
 
 The previous records are preserved in the transaction. Undo it with
 `setup --claim-root --rollback <transaction>`; the generic `setup --rollback`
 cannot restore it because the restored receipt belongs to another root. Rollback
-is refused if a later transaction changed the receipt.
+is `rollback_conflict` with no write once any later transaction was committed in
+the claimed root; roll those back first, newest first.
 
 ### Whole-project removal
 
