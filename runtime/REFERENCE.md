@@ -1448,8 +1448,8 @@ names that worktree. It is the subscription's own record, not ownership proof,
 and the claim neither rewrites nor deletes it. The claim keeps it byte for byte
 instead of refusing when the directory name is 64 lowercase hexadecimal digits,
 the file is a regular file named `state.json`, its JSON is a version 2 state
-whose `events` is a list and whose `identity` (with only the known fields) hashes
-to that directory name, and whose `identity.worktree` is the recorded or the
+with only the fields `watch` records (so `events` is a list) whose `identity`
+hashes to that directory name, and whose `identity.worktree` is the recorded or the
 current root (at most the declaration size limit). The preview lists each kept
 state in `retained_subscriptions` (`path`, `sha256` and a note), so a subscription
 added or changed after the preview changes `preview_sha256`, and one changed

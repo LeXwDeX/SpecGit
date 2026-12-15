@@ -133,23 +133,21 @@ fn subscription_key<'a>(path: &'a Path, directory: &Path) -> Option<&'a str> {
 
 /// The persisted state of a `specgit watch` subscription made in the recorded
 /// root, `subscriptions/<key>/state.json`. It is the subscription's own record
-/// (version 2, an identity whose key is its directory name, an event list), not
-/// a record of ownership, and the claim neither rewrites nor deletes it. It is
-/// kept byte for byte only when its identity names the recorded or the current
-/// worktree.
+/// (version 2 with only the fields `watch` records, an identity whose key is its
+/// directory name, an event list), not a record of ownership, and the claim
+/// neither rewrites nor deletes it. It is kept byte for byte only when its
+/// identity names the recorded or the current worktree.
 fn is_subscription_state(bytes: &[u8], key: &str, recorded: &Path, current: &Path) -> bool {
-    let Ok(Value::Object(mut state)) = crate::input::json(bytes, crate::declaration::MAX_BYTES, 24)
-    else {
+    let Ok(value) = crate::input::json(bytes, crate::declaration::MAX_BYTES, 24) else {
         return false;
     };
-    let Some(identity) = state.remove("identity") else {
+    // The same typed shape `watch` itself reads: an added, missing or edited
+    // field is a damaged state, not a subscription record.
+    let Ok(state) = serde_json::from_value::<crate::watch_store::State>(value) else {
         return false;
     };
-    let Ok(identity) = serde_json::from_value::<crate::watch_store::Identity>(identity) else {
-        return false;
-    };
-    state.get("version") == Some(&json!(2))
-        && state.get("events").is_some_and(Value::is_array)
+    let identity = &state.identity;
+    state.version == 2
         && identity.key() == key
         && (identity.worktree == recorded || identity.worktree == current)
 }

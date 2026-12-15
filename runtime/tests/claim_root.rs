@@ -1847,6 +1847,16 @@ fn an_unrecognized_subscription_layout_still_blocks_the_claim() {
             edit_state(state, |value| {
                 value["identity"]["worktree"] = json!("/somewhere/else");
             });
+            // Rename the directory to the edited identity's key, so only the
+            // worktree condition can refuse it.
+            let value: Value = serde_json::from_slice(&fs::read(state).unwrap()).unwrap();
+            let identity: specgit::watch_store::Identity =
+                serde_json::from_value(value["identity"].clone()).unwrap();
+            let held = state.parent().unwrap();
+            fs::rename(held, held.with_file_name(identity.key())).unwrap();
+        }),
+        ("unknown top-level field", |state| {
+            edit_state(state, |value| value["extra"] = json!(1));
         }),
         ("events are not a list", |state| {
             edit_state(state, |value| value["events"] = json!("none"));
