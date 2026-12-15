@@ -1162,115 +1162,573 @@ fn mode_of(f: &delivery::Fixture, stage: &str) -> u32 {
         & 0o777
 }
 
-/// A hook the project already recorded that only its group or other users may
-/// execute keeps its mode when setup runs again, so
-/// the record and the file stay equal: no new `ownership_conflict` appears and
-/// doctor keeps naming the real problem.
+/// Every file under the paths a setup or guard transaction may write, with its
+/// bytes and mode: a rejected or repeated command must leave all of it equal.
+#[cfg(unix)]
+fn write_snapshot(root: &std::path::Path) -> std::collections::BTreeMap<String, (Vec<u8>, u32)> {
+    use std::os::unix::fs::PermissionsExt;
+    fn walk(dir: &std::path::Path, found: &mut std::collections::BTreeMap<String, (Vec<u8>, u32)>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, found);
+            } else {
+                let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+                found.insert(
+                    path.display().to_string(),
+                    (fs::read(&path).unwrap_or_default(), mode),
+                );
+            }
+        }
+    }
+    let mut found = std::collections::BTreeMap::new();
+    for dir in [".git/hooks", ".git/specgit-v2", ".git/worktrees"] {
+        walk(&root.join(dir), &mut found);
+    }
+    found
+}
+
+/// Run the CLI from `dir`, which may be a linked worktree of the fixture.
+#[cfg(unix)]
+fn run_in(f: &delivery::Fixture, dir: &std::path::Path, args: &[&str]) -> Value {
+    let out = f.command(args).current_dir(dir).output().unwrap();
+    let value: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|_| panic!("stdout={:?} stderr={:?}", out.stdout, out.stderr));
+    assert_eq!(value["exit"].as_i64(), out.status.code().map(i64::from));
+    value
+}
+
+#[cfg(unix)]
+const SETUP_GUARD: [&str; 5] = ["setup", "--agent", "generic", "--hook-purpose", "guard"];
+
+#[cfg(unix)]
+fn doctor_guard(f: &delivery::Fixture, dir: &std::path::Path) -> Value {
+    guard_health(&run_in(f, dir, &["doctor", "--offline"]))
+}
+
+/// The journal entries of one transaction, found under any custody bucket.
+#[cfg(unix)]
+fn transaction_entries(root: &std::path::Path, transaction: &str) -> Vec<Value> {
+    let found: Vec<_> = journals(root)
+        .into_iter()
+        .filter(|journal| journal.to_string_lossy().contains(transaction))
+        .collect();
+    assert_eq!(found.len(), 1, "{transaction}: {found:?}");
+    let value: Value = serde_json::from_slice(&fs::read(&found[0]).unwrap()).unwrap();
+    value["entries"].as_array().unwrap().clone()
+}
+
+#[cfg(unix)]
+fn recorded_mode(entries: &[Value], suffix: &str) -> Option<u64> {
+    entries
+        .iter()
+        .find(|entry| entry["path"].as_str().is_some_and(|p| p.ends_with(suffix)))
+        .and_then(|entry| entry["after_permissions"]["unix_mode"].as_u64())
+}
+
+#[cfg(unix)]
+fn transaction_of(report: &Value) -> String {
+    report["evidence"]["transaction"]["transaction"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no transaction: {report}"))
+        .to_owned()
+}
+
+/// A hook the project already recorded without the owner's execute bit gets that
+/// bit from `setup` (a hook with no execute bit becomes 0755) and nothing else.
+/// The same transaction rewrites the setup receipt, so ownership is proved again
+/// from the new record, and a repeated setup writes nothing.
 #[cfg(unix)]
 #[test]
-fn setup_never_changes_the_mode_of_an_already_recorded_guard_hook() {
-    for mode in [0o654, 0o645, 0o655] {
+fn setup_gives_an_already_recorded_guard_hook_the_owner_bit_and_records_it() {
+    for (mode, after) in [
+        (0o644, 0o755),
+        (0o654, 0o754),
+        (0o645, 0o745),
+        (0o655, 0o755),
+    ] {
         let f = install_recorded_guard(mode);
-        let before = guard_health(&f.run(&["doctor", "--offline"]));
+        let before = doctor_guard(&f, &f.root);
         assert_eq!(before["status"], "unknown", "{mode:o}: {before}");
         assert_ne!(
             before["diagnostic"]["code"], "ownership_conflict",
-            "{before}"
+            "{mode:o}: {before}"
         );
-        let again = f.run(&["setup", "--agent", "generic", "--hook-purpose", "guard"]);
-        assert_eq!(again["exit"], 0, "{mode:o}: {again}");
+        let applied = f.run(&SETUP_GUARD);
+        assert_eq!(applied["exit"], 0, "{mode:o}: {applied}");
         for stage in ["pre-commit", "pre-push"] {
-            assert_eq!(mode_of(&f, stage), mode, "{mode:o} {stage}");
+            assert_eq!(mode_of(&f, stage), after, "{mode:o} {stage}");
         }
-        let after = guard_health(&f.run(&["doctor", "--offline"]));
-        assert_eq!(after, before, "{mode:o}");
+        let doctor = doctor_guard(&f, &f.root);
+        assert_eq!(doctor["status"], "current", "{mode:o}: {doctor}");
+        let entries = transaction_entries(&f.root, &transaction_of(&applied));
+        assert!(
+            entries.iter().any(|entry| entry["path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("setup-guard-hooks.json"))),
+            "{mode:o}: the receipt must be part of the transaction: {entries:?}"
+        );
+        for stage in ["pre-commit", "pre-push"] {
+            assert_eq!(
+                recorded_mode(&entries, &format!(".git/hooks/{stage}")),
+                Some(u64::from(after)),
+                "{mode:o} {stage}"
+            );
+        }
+        let settled = write_snapshot(&f.root);
+        let again = f.run(&SETUP_GUARD);
+        assert_eq!(again["exit"], 0, "{mode:o}: {again}");
+        assert_eq!(write_snapshot(&f.root), settled, "{mode:o}");
+        assert_eq!(doctor_guard(&f, &f.root)["status"], "current", "{mode:o}");
     }
 }
 
-/// The remedy for a record that itself lacks the owner's execute bit: remove the
-/// guard purpose, give the hook the owner's bit, install the purpose again.
+/// Only one hook may lack the owner's bit: that hook alone is changed.
 #[cfg(unix)]
 #[test]
-fn removing_and_reinstalling_repairs_a_guard_recorded_without_the_owner_bit() {
+fn setup_regrants_only_the_recorded_hook_that_lacks_the_owner_bit() {
+    let f = install_recorded_guard(0o755);
+    assert!(set_recorded_hook_mode(&f.root, "pre-push", 0o654) > 0);
+    let before = doctor_guard(&f, &f.root);
+    assert_eq!(before["status"], "unknown", "{before}");
+    assert_ne!(
+        before["diagnostic"]["code"], "ownership_conflict",
+        "{before}"
+    );
+    let applied = f.run(&SETUP_GUARD);
+    assert_eq!(applied["exit"], 0, "{applied}");
+    assert_eq!(mode_of(&f, "pre-commit"), 0o755);
+    assert_eq!(mode_of(&f, "pre-push"), 0o754);
+    assert_eq!(doctor_guard(&f, &f.root)["status"], "current");
+    let entries = transaction_entries(&f.root, &transaction_of(&applied));
+    assert_eq!(
+        recorded_mode(&entries, ".git/hooks/pre-push"),
+        Some(0o754),
+        "{entries:?}"
+    );
+    let untouched = entries
+        .iter()
+        .find(|entry| {
+            entry["path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with(".git/hooks/pre-commit"))
+        })
+        .unwrap();
+    assert_eq!(
+        untouched["permissions"], untouched["after_permissions"],
+        "the hook that already had the owner's bit keeps its mode: {entries:?}"
+    );
+    let settled = write_snapshot(&f.root);
+    assert_eq!(f.run(&SETUP_GUARD)["exit"], 0);
+    assert_eq!(write_snapshot(&f.root), settled);
+}
+
+/// A record that lacks the owner's bit and a file that already has it differ, so
+/// setup refuses without writing; undoing the `chmod u+x` makes the ordinary
+/// setup work again.
+#[cfg(unix)]
+#[test]
+fn setup_refuses_a_hand_edited_mode_and_works_again_once_it_is_undone() {
     use std::os::unix::fs::PermissionsExt;
     for mode in [0o654, 0o645, 0o655] {
         let f = install_recorded_guard(mode);
-        // `chmod u+x` alone leaves the record at the old mode: a real conflict.
         for stage in ["pre-commit", "pre-push"] {
             let hook = f.root.join(".git/hooks").join(stage);
             fs::set_permissions(&hook, fs::Permissions::from_mode(mode | 0o100)).unwrap();
         }
-        let conflict = guard_health(&f.run(&["doctor", "--offline"]));
+        let conflict = doctor_guard(&f, &f.root);
         assert_eq!(
             conflict["diagnostic"]["code"], "ownership_conflict",
-            "{conflict}"
+            "{mode:o}: {conflict}"
         );
+        let snapshot = write_snapshot(&f.root);
+        let refused = f.run(&SETUP_GUARD);
+        assert_ne!(refused["exit"], 0, "{mode:o}: {refused}");
+        assert!(
+            refused.to_string().contains("ownership_conflict"),
+            "{mode:o}: {refused}"
+        );
+        assert_eq!(write_snapshot(&f.root), snapshot, "{mode:o}");
+
         for stage in ["pre-commit", "pre-push"] {
             let hook = f.root.join(".git/hooks").join(stage);
             fs::set_permissions(&hook, fs::Permissions::from_mode(mode)).unwrap();
         }
-
-        let removed = f.run(&[
-            "setup",
-            "--agent",
-            "generic",
-            "--remove-hook-purpose",
-            "guard",
-        ]);
-        assert_eq!(removed["exit"], 0, "{mode:o}: {removed}");
-        for stage in ["pre-commit", "pre-push"] {
-            let path = f.root.join(".git/hooks").join(stage);
-            fs::set_permissions(&path, fs::Permissions::from_mode(mode | 0o100)).unwrap();
-        }
-        let installed = f.run(&["setup", "--agent", "generic", "--hook-purpose", "guard"]);
-        assert_eq!(installed["exit"], 0, "{mode:o}: {installed}");
-        for stage in ["pre-commit", "pre-push"] {
-            assert_ne!(mode_of(&f, stage) & 0o100, 0, "{mode:o} {stage}");
-        }
-        let doctor = f.run(&["doctor", "--offline"]);
+        let repaired = f.run(&SETUP_GUARD);
+        assert_eq!(repaired["exit"], 0, "{mode:o}: {repaired}");
         assert_eq!(
-            guard_health(&doctor)["status"],
+            doctor_guard(&f, &f.root)["status"],
             "current",
-            "{mode:o}: {doctor}"
+            "{mode:o}: {repaired}"
         );
+        for stage in ["pre-commit", "pre-push"] {
+            assert_eq!(mode_of(&f, stage), mode | 0o100, "{mode:o} {stage}");
+        }
     }
 }
 
-/// The same remedy for a guard installed with `guard --install`.
+/// Any other difference between the record and the file still refuses, with no
+/// write: the proof is never relaxed to reach the regrant.
 #[cfg(unix)]
 #[test]
-fn uninstalling_and_reinstalling_repairs_an_independent_guard_recorded_without_the_owner_bit() {
+fn setup_refuses_every_other_mode_difference_without_writing() {
     use std::os::unix::fs::PermissionsExt;
-    let f = delivery::Fixture::new("github");
-    fs::create_dir_all(f.root.join(".git/hooks")).unwrap();
-    for stage in ["pre-commit", "pre-push"] {
-        fs::write(
-            f.root.join(".git/hooks").join(stage),
-            "#!/bin/sh\necho own\n",
-        )
-        .unwrap();
+    for (recorded, file) in [
+        (0o654, 0o614),
+        (0o654, 0o656),
+        (0o654, 0o674),
+        (0o654, 0o754),
+        (0o755, 0o654),
+        (0o755, 0o644),
+    ] {
+        let f = install_recorded_guard(recorded);
+        let hook = f.root.join(".git/hooks/pre-push");
+        fs::set_permissions(&hook, fs::Permissions::from_mode(file)).unwrap();
+        let snapshot = write_snapshot(&f.root);
+        let refused = f.run(&SETUP_GUARD);
+        assert_ne!(refused["exit"], 0, "{recorded:o}/{file:o}: {refused}");
+        assert!(
+            refused.to_string().contains("ownership_conflict"),
+            "{recorded:o}/{file:o}: {refused}"
+        );
+        assert_eq!(write_snapshot(&f.root), snapshot, "{recorded:o}/{file:o}");
     }
-    guard(&f, "--install");
+}
+
+/// A guard installed with `guard --install` has no permission proof, so a record
+/// without the owner's bit needs no detour: installing adds the bit and records
+/// it, and a plain `chmod u+x` is enough because the receipt does not carry the
+/// mode. This pins the behaviour the remedy text promises for that guard.
+#[cfg(unix)]
+#[test]
+fn an_independent_guard_recorded_without_the_owner_bit_is_repaired_directly() {
+    use std::os::unix::fs::PermissionsExt;
+    let independent = || {
+        let f = delivery::Fixture::new("github");
+        fs::create_dir_all(f.root.join(".git/hooks")).unwrap();
+        for stage in ["pre-commit", "pre-push"] {
+            fs::write(
+                f.root.join(".git/hooks").join(stage),
+                "#!/bin/sh\necho own\n",
+            )
+            .unwrap();
+        }
+        guard(&f, "--install");
+        for stage in ["pre-commit", "pre-push"] {
+            assert!(set_recorded_hook_mode(&f.root, stage, 0o654) > 0);
+        }
+        let before = doctor_guard(&f, &f.root);
+        assert_eq!(before["status"], "unknown", "{before}");
+        assert!(
+            before["diagnostic"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("group or other users"),
+            "{before}"
+        );
+        f
+    };
+
+    // `guard --install` adds the owner's bit and records it.
+    let f = independent();
+    let installed = guard(&f, "--install");
+    assert_eq!(installed["transaction"]["changes"], 2, "{installed}");
     for stage in ["pre-commit", "pre-push"] {
-        assert!(set_recorded_hook_mode(&f.root, stage, 0o654) > 0);
+        assert_eq!(mode_of(&f, stage), 0o754, "{stage}");
     }
-    let before = guard_health(&f.run(&["doctor", "--offline"]));
-    assert_eq!(before["status"], "unknown", "{before}");
-    assert!(
-        before["diagnostic"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("group or other users"),
-        "{before}"
-    );
-    guard(&f, "--uninstall");
+    assert_eq!(doctor_guard(&f, &f.root)["status"], "current");
+    let settled = write_snapshot(&f.root);
+    assert_eq!(guard(&f, "--install")["transaction"]["changes"], 0);
+    assert_eq!(write_snapshot(&f.root), settled);
+
+    // Only `chmod u+x`: the record keeps 0654 and doctor is still current.
+    let f = independent();
     for stage in ["pre-commit", "pre-push"] {
         let hook = f.root.join(".git/hooks").join(stage);
         fs::set_permissions(&hook, fs::Permissions::from_mode(0o754)).unwrap();
     }
-    guard(&f, "--install");
-    let doctor = f.run(&["doctor", "--offline"]);
-    assert_eq!(guard_health(&doctor)["status"], "current", "{doctor}");
+    let check = doctor_guard(&f, &f.root);
+    assert_eq!(check["status"], "current", "{check}");
+    assert_eq!(guard(&f, "--install")["transaction"]["changes"], 0);
+    assert_eq!(doctor_guard(&f, &f.root)["status"], "current");
+}
+
+/// A recorded hook without the owner's bit in a repository with a linked
+/// worktree that borrowed the owner's guard.
+#[cfg(unix)]
+fn owner_with_borrower(mode: u32) -> (delivery::Fixture, tempfile::TempDir, std::path::PathBuf) {
+    let f = install_recorded_guard(0o755);
+    let (parent, sibling) = add_linked_worktree(&f.root, "linked");
+    let borrowed = run_in(&f, &sibling, &SETUP_GUARD);
+    assert_eq!(borrowed["exit"], 0, "{borrowed}");
+    for stage in ["pre-commit", "pre-push"] {
+        assert!(set_recorded_hook_mode(&f.root, stage, mode) > 0);
+    }
+    (f, parent, sibling)
+}
+
+#[cfg(unix)]
+const REMOVE_GUARD: [&str; 5] = [
+    "setup",
+    "--agent",
+    "generic",
+    "--remove-hook-purpose",
+    "guard",
+];
+
+/// The owner repairs the guard that a linked worktree borrows; the borrower
+/// keeps working and may borrow again afterwards.
+#[cfg(unix)]
+#[test]
+fn setup_in_the_owner_worktree_regrants_a_guard_that_a_linked_worktree_borrows() {
+    for (mode, after) in [(0o654, 0o754), (0o644, 0o755)] {
+        let (f, _parent, sibling) = owner_with_borrower(mode);
+        let borrower_before = doctor_guard(&f, &sibling);
+        assert_ne!(borrower_before["status"], "unknown", "{borrower_before}");
+        let owner = doctor_guard(&f, &f.root);
+        assert_eq!(owner["status"], "unknown", "{mode:o}: {owner}");
+        assert_ne!(owner["diagnostic"]["code"], "ownership_conflict", "{owner}");
+        // A borrower cannot adopt a hook its owner cannot run.
+        let refused = run_in(&f, &sibling, &SETUP_GUARD);
+        assert_ne!(refused["exit"], 0, "{mode:o}: {refused}");
+
+        let applied = f.run(&SETUP_GUARD);
+        assert_eq!(applied["exit"], 0, "{mode:o}: {applied}");
+        for stage in ["pre-commit", "pre-push"] {
+            assert_eq!(mode_of(&f, stage), after, "{mode:o} {stage}");
+        }
+        assert_eq!(doctor_guard(&f, &f.root)["status"], "current", "{mode:o}");
+        assert_eq!(
+            doctor_guard(&f, &sibling)["status"],
+            borrower_before["status"],
+            "{mode:o}"
+        );
+        let borrowed = run_in(&f, &sibling, &SETUP_GUARD);
+        assert_eq!(borrowed["exit"], 0, "{mode:o}: {borrowed}");
+        let settled = write_snapshot(&f.root);
+        assert_eq!(f.run(&SETUP_GUARD)["exit"], 0);
+        assert_eq!(write_snapshot(&f.root), settled, "{mode:o}");
+    }
+}
+
+/// Removing the guard purpose while a linked worktree still uses it moves the
+/// record into shared custody. The hooks stay, and the retirement already gives a
+/// hook without the owner's bit that bit and records it with the custody.
+#[cfg(unix)]
+#[test]
+fn removing_the_purpose_into_shared_custody_regrants_the_hooks_it_retains() {
+    for (mode, after) in [(0o654, 0o754), (0o644, 0o755)] {
+        let (f, _parent, sibling) = owner_with_borrower(mode);
+        let removed = f.run(&REMOVE_GUARD);
+        assert_eq!(removed["exit"], 0, "{mode:o}: {removed}");
+        assert_eq!(
+            removed["evidence"]["native_guard"]["ownership"], "shared_custody",
+            "{mode:o}: {removed}"
+        );
+        for stage in ["pre-commit", "pre-push"] {
+            assert_eq!(mode_of(&f, stage), after, "{mode:o} {stage}");
+        }
+        for dir in [&f.root, &sibling] {
+            let check = doctor_guard(&f, dir);
+            assert_eq!(check["status"], "current", "{mode:o}: {check}");
+        }
+        for dir in [&sibling, &f.root] {
+            assert_eq!(run_in(&f, dir, &SETUP_GUARD)["exit"], 0, "{mode:o}");
+        }
+        for dir in [&f.root, &sibling] {
+            assert_eq!(doctor_guard(&f, dir)["status"], "current", "{mode:o}");
+        }
+        for stage in ["pre-commit", "pre-push"] {
+            assert_eq!(mode_of(&f, stage), after, "{mode:o} {stage}");
+        }
+    }
+}
+
+/// Custody retained by an earlier version already records the old mode: setup
+/// from the borrower or from the former owner repairs it in the shared bucket.
+#[cfg(unix)]
+#[test]
+fn setup_regrants_hooks_that_shared_custody_recorded_without_the_owner_bit() {
+    for (mode, after) in [(0o654, 0o754), (0o644, 0o755)] {
+        for borrower_first in [true, false] {
+            let label = format!("{mode:o} borrower_first={borrower_first}");
+            let (f, _parent, sibling) = owner_with_borrower(0o755);
+            let removed = f.run(&REMOVE_GUARD);
+            assert_eq!(
+                removed["evidence"]["native_guard"]["ownership"], "shared_custody",
+                "{label}: {removed}"
+            );
+            for stage in ["pre-commit", "pre-push"] {
+                assert!(set_recorded_hook_mode(&f.root, stage, mode) > 0);
+            }
+            for dir in [&f.root, &sibling] {
+                let check = doctor_guard(&f, dir);
+                assert_eq!(check["status"], "unknown", "{label}: {check}");
+                assert_ne!(check["diagnostic"]["code"], "ownership_conflict", "{check}");
+            }
+            let order = if borrower_first {
+                [&sibling, &f.root]
+            } else {
+                [&f.root, &sibling]
+            };
+            let first = run_in(&f, order[0], &SETUP_GUARD);
+            assert_eq!(first["exit"], 0, "{label}: {first}");
+            for stage in ["pre-commit", "pre-push"] {
+                assert_eq!(mode_of(&f, stage), after, "{label} {stage}");
+            }
+            let transaction = transaction_of(&first);
+            let journal = journals(&f.root)
+                .into_iter()
+                .find(|j| j.to_string_lossy().contains(&transaction))
+                .unwrap();
+            assert!(
+                journal.to_string_lossy().contains("shared-setup-guard"),
+                "{label}: {journal:?}"
+            );
+            let entries = transaction_entries(&f.root, &transaction);
+            assert!(
+                entries.iter().any(|entry| entry["path"]
+                    .as_str()
+                    .is_some_and(|p| p.ends_with("setup-guard-hooks.json"))),
+                "{label}: {entries:?}"
+            );
+            for dir in [&f.root, &sibling] {
+                let check = doctor_guard(&f, dir);
+                assert_eq!(check["status"], "current", "{label}: {check}");
+            }
+            let second = run_in(&f, order[1], &SETUP_GUARD);
+            assert_eq!(second["exit"], 0, "{label}: {second}");
+            for dir in [&f.root, &sibling] {
+                assert_eq!(doctor_guard(&f, dir)["status"], "current", "{label}");
+            }
+            for stage in ["pre-commit", "pre-push"] {
+                assert_eq!(mode_of(&f, stage), after, "{label} {stage}");
+            }
+        }
+    }
+}
+
+/// Rolling the regrant back restores the earlier mode and the earlier record
+/// together, so the guard is back at "not runnable" (not a conflict) and the same
+/// setup works again.
+#[cfg(unix)]
+#[test]
+fn rolling_back_a_regrant_restores_mode_and_record_together() {
+    for mode in [0o654, 0o644] {
+        // One worktree.
+        let f = install_recorded_guard(mode);
+        let applied = f.run(&SETUP_GUARD);
+        assert_eq!(applied["exit"], 0, "{mode:o}: {applied}");
+        let rolled = f.run(&["setup", "--rollback", &transaction_of(&applied)]);
+        assert_eq!(rolled["exit"], 0, "{mode:o}: {rolled}");
+        for stage in ["pre-commit", "pre-push"] {
+            assert_eq!(mode_of(&f, stage), mode, "{mode:o} {stage}");
+        }
+        let check = doctor_guard(&f, &f.root);
+        assert_eq!(check["status"], "unknown", "{mode:o}: {check}");
+        assert_ne!(check["diagnostic"]["code"], "ownership_conflict", "{check}");
+        assert_eq!(f.run(&SETUP_GUARD)["exit"], 0, "{mode:o}");
+        assert_eq!(doctor_guard(&f, &f.root)["status"], "current", "{mode:o}");
+
+        // Shared custody, rolled back from the worktree that applied it.
+        let (f, _parent, sibling) = owner_with_borrower(0o755);
+        assert_eq!(f.run(&REMOVE_GUARD)["exit"], 0);
+        for stage in ["pre-commit", "pre-push"] {
+            assert!(set_recorded_hook_mode(&f.root, stage, mode) > 0);
+        }
+        let applied = run_in(&f, &sibling, &SETUP_GUARD);
+        assert_eq!(applied["exit"], 0, "{mode:o}: {applied}");
+        let rolled = run_in(
+            &f,
+            &sibling,
+            &["setup", "--rollback", &transaction_of(&applied)],
+        );
+        assert_eq!(rolled["exit"], 0, "{mode:o}: {rolled}");
+        for stage in ["pre-commit", "pre-push"] {
+            assert_eq!(mode_of(&f, stage), mode, "{mode:o} {stage}");
+        }
+        for dir in [&f.root, &sibling] {
+            let check = doctor_guard(&f, dir);
+            assert_eq!(check["status"], "unknown", "{mode:o}: {check}");
+            assert_ne!(check["diagnostic"]["code"], "ownership_conflict", "{check}");
+        }
+        assert_eq!(run_in(&f, &f.root, &SETUP_GUARD)["exit"], 0, "{mode:o}");
+        for dir in [&f.root, &sibling] {
+            assert_eq!(doctor_guard(&f, dir)["status"], "current", "{mode:o}");
+        }
+    }
+}
+
+/// A preview reports the regrant and writes nothing.
+#[cfg(unix)]
+#[test]
+fn a_dry_run_reports_the_regrant_without_writing() {
+    let f = install_recorded_guard(0o654);
+    let snapshot = write_snapshot(&f.root);
+    let mut args = SETUP_GUARD.to_vec();
+    args.push("--dry-run");
+    let preview = f.run(&args);
+    assert_eq!(preview["exit"], 0, "{preview}");
+    let text = preview.to_string();
+    for name in ["pre-commit", "pre-push", "setup-guard-hooks.json"] {
+        assert!(text.contains(name), "{name}: {preview}");
+    }
+    assert_eq!(write_snapshot(&f.root), snapshot);
+    for stage in ["pre-commit", "pre-push"] {
+        assert_eq!(mode_of(&f, stage), 0o654);
+    }
+}
+
+/// A chmod between planning and the locked write is a concurrent edit: setup
+/// refuses and writes nothing, whatever mode the other process left.
+#[cfg(unix)]
+#[test]
+fn a_chmod_between_planning_and_writing_is_a_concurrent_edit() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+    for racing in [0o754, 0o644, 0o655] {
+        let f = install_recorded_guard(0o654);
+        let native = f.root.join(".git/specgit-v2/native-guard-lock");
+        let held = specgit::assets::AssetStore::lock(
+            &native,
+            std::slice::from_ref(&native),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let ready = f.root.parent().unwrap().join("regrant-planned");
+        let mut child = f
+            .feature_command(&SETUP_GUARD)
+            .env("SPECGIT_FIXTURE_SETUP_PLAN_READY", &ready)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if !ready.exists() {
+            // Do not leave the setup running to write once the lock is released.
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(ready.exists(), "setup did not finish planning");
+        let hook = f.root.join(".git/hooks/pre-push");
+        fs::set_permissions(&hook, fs::Permissions::from_mode(racing)).unwrap();
+        let raced = write_snapshot(&f.root);
+        drop(held);
+        let output = child.wait_with_output().unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| panic!("{racing:o}: {output:?}"));
+        assert_ne!(report["exit"], 0, "{racing:o}: {report}");
+        assert!(
+            report.to_string().contains("concurrent_edit"),
+            "{racing:o}: {report}"
+        );
+        assert_eq!(write_snapshot(&f.root), raced, "{racing:o}");
+        assert_eq!(mode_of(&f, "pre-commit"), 0o654, "{racing:o}");
+        assert_eq!(mode_of(&f, "pre-push"), racing, "{racing:o}");
+    }
 }
 
 /// When the record holds the owner's bit and the file was changed afterwards,
