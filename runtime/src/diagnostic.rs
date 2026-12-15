@@ -60,6 +60,39 @@ impl Diagnostic {
             "Check command help and supply valid explicit input.",
         )
     }
+    /// The recorded and current roots are JSON-quoted so they stay unambiguous
+    /// and can be recovered for localized output. The remedy names the explicit,
+    /// previewed claim; nothing is claimed implicitly.
+    pub fn receipt_root_conflict(recorded: &std::path::Path, current: &std::path::Path) -> Self {
+        let quote = |path: &std::path::Path| {
+            serde_json::to_string(&path.to_string_lossy()).expect("strings are JSON serializable")
+        };
+        Self::new(
+            Code::OwnershipConflict,
+            "setup",
+            &format!(
+                "{RECEIPT_ROOT_PREFIX}{}, current {}.",
+                quote(recorded),
+                quote(current)
+            ),
+            RECEIPT_ROOT_REMEDY,
+        )
+    }
+    /// Recover the recorded and current roots from `receipt_root_conflict`.
+    pub fn receipt_root_conflict_roots(&self) -> Option<(String, String)> {
+        if self.code != Code::OwnershipConflict {
+            return None;
+        }
+        let rest = self.message.strip_prefix(RECEIPT_ROOT_PREFIX)?;
+        let mut stream = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+        let recorded = stream.next()?.ok()?;
+        let tail = rest
+            .get(stream.byte_offset()..)?
+            .strip_prefix(", current ")?;
+        let mut stream = serde_json::Deserializer::from_str(tail).into_iter::<String>();
+        let current = stream.next()?.ok()?;
+        (tail.get(stream.byte_offset()..)? == ".").then_some((recorded, current))
+    }
     pub fn exit(&self) -> u8 {
         match self.code {
             Code::InvalidInput | Code::InputLimit | Code::ConfirmationRequired => 2,
@@ -86,6 +119,10 @@ pub(crate) fn exit_priority(exit: u8) -> u8 {
         _ => 0,
     }
 }
+
+const RECEIPT_ROOT_PREFIX: &str =
+    "The project integration receipt belongs to another root: recorded ";
+const RECEIPT_ROOT_REMEDY: &str = "Nothing was changed. If this checkout is a verified copy of the recorded project, preview an explicit claim with `specgit setup --claim-root --dry-run`, then apply it with `specgit setup --claim-root --expect <preview_sha256>`. Otherwise keep the receipt and the files.";
 
 pub(crate) const REQUEST_LIFECYCLE_OPERATION: &str = "request_lifecycle";
 
@@ -210,6 +247,29 @@ pub fn classify_failure(operation: &str, stderr: &[u8]) -> Diagnostic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receipt_root_conflict_round_trips_awkward_roots() {
+        let recorded = std::path::Path::new("/srv/a \"quoted\", current b/proj");
+        let current = std::path::Path::new("/home/me/proj");
+        let diagnostic = Diagnostic::receipt_root_conflict(recorded, current);
+        assert_eq!(diagnostic.code, Code::OwnershipConflict);
+        assert!(
+            diagnostic
+                .remedy
+                .contains("specgit setup --claim-root --dry-run")
+        );
+        assert_eq!(
+            diagnostic.receipt_root_conflict_roots(),
+            Some((
+                recorded.to_string_lossy().into_owned(),
+                current.to_string_lossy().into_owned()
+            ))
+        );
+        let mut other = diagnostic.clone();
+        other.message = "The project integration receipt belongs to another root.".into();
+        assert_eq!(other.receipt_root_conflict_roots(), None);
+    }
 
     #[test]
     fn http_status_is_unavailable_for_ambiguous_failures() {

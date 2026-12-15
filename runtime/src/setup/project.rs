@@ -58,10 +58,10 @@ fn read(root: &Path, private: &Path) -> Result<(Snapshot, ProjectReceipt), Diagn
         let mut r = crate::project_receipt::decode(bytes)?;
         assets::safe_path(&r.root)?;
         assets::safe_path(root)?;
-        if !crate::project::same_root(&r.root, root)? {
-            return Err(conflict(
-                "The project integration receipt belongs to another root.",
-            ));
+        // A recorded root that no longer resolves (a moved checkout on
+        // Windows) is a different root: name both and offer the claim.
+        if !crate::project::same_root(&r.root, root).unwrap_or(false) {
+            return Err(Diagnostic::receipt_root_conflict(&r.root, root));
         }
         // The receipt records the root spelling used at installation. Git may
         // later return the same Windows directory without its extended prefix.
@@ -143,6 +143,32 @@ fn shared_executable(source: &Path, project: &Path) -> Result<Snapshot, Diagnost
         ));
     }
     Ok(snapshot)
+}
+
+/// Codex reads a non-empty `AGENTS.override.md` instead of the shared
+/// `AGENTS.md` entry a Codex selection is recorded under, so that override hides
+/// the managed guidance. Shared by doctor and the receipt root claim.
+pub(super) fn reject_shadowed_codex_guidance(
+    root: &Path,
+    previous: &ProjectReceipt,
+) -> Result<(), Diagnostic> {
+    if previous.agents.contains(&Agent::Codex)
+        && !previous.instructions.contains_key("codex")
+        && previous
+            .instructions
+            .get("generic")
+            .is_some_and(|guidance| guidance.instructions == "AGENTS.md")
+        && codex_override_shadows(root)?
+    {
+        let override_path = root.join("AGENTS.override.md");
+        return Err(conflict_at(
+            "codex",
+            &override_path,
+            None,
+            "A new Codex override shadows the registered instructions; reconcile the host guidance first.",
+        ));
+    }
+    Ok(())
 }
 
 fn codex_override_shadows(root: &Path) -> Result<bool, Diagnostic> {
@@ -1547,22 +1573,7 @@ fn health_plan_inner(
         return Ok(None);
     }
     let receipt_path = private.join("ownership.json");
-    if previous.agents.contains(&Agent::Codex)
-        && !previous.instructions.contains_key("codex")
-        && previous
-            .instructions
-            .get("generic")
-            .is_some_and(|guidance| guidance.instructions == "AGENTS.md")
-        && codex_override_shadows(root)?
-    {
-        let override_path = root.join("AGENTS.override.md");
-        return Err(conflict_at(
-            "codex",
-            &override_path,
-            None,
-            "A new Codex override shadows the registered instructions; reconcile the host guidance first.",
-        ));
-    }
+    reject_shadowed_codex_guidance(root, &previous)?;
     let mut next = ProjectReceipt {
         version: 4,
         owner: "specgit".into(),

@@ -12,7 +12,7 @@ conforms to it.
 | Declaration | `declaration` | Parses and validates `.specgit.yaml`. It owns schema rules, not file access or Git lookup. |
 | Repository identity | `identity` | Defines repository, host, and object-ID rules. It does not call Git or a forge. |
 | Local project state | `config`, `project`, `selection` | Reads project configuration and Git context. State belongs to the repository or its Git metadata. `config::worktree` owns the read-only private-state probe and sibling-consumer discovery for worktree-shared assets. |
-| Agent integration | `setup`, `guidance`, `prompts`, `assets` | Builds and writes project-scoped Skills, stable instruction entries, host context hooks, optional managed host read-only permissions, and ownership receipts. Setup includes a typed native guard plan in the same transaction. Optional managed host read-only permissions are prompt reduction, not a sandbox. It does not install global host state or a project executable. |
+| Agent integration | `setup`, `guidance`, `prompts`, `assets` | Builds and writes project-scoped Skills, stable instruction entries, host context hooks, optional managed host read-only permissions, and ownership receipts. Setup includes a typed native guard plan in the same transaction. `setup::claim` is the only explicit, previewed path that re-anchors a receipt recorded for another root, through the asset store's transaction and the guard and receipt rebase helpers; it never relaxes the default root check. Optional managed host read-only permissions are prompt reduction, not a sandbox. It does not install global host state or a project executable. |
 | Native Git guard | `guard` | Checks checkpoints when installed pre-commit/pre-push hooks run; owns Git hook planning, independent/setup receipt proof and shared-consumer rechecks. Ordinary editor tools have no checkpoint gate. |
 | User Skill | `skill` | Owns the shared embedded Skill bytes and the explicitly installed user Skill file. A SHA-256 marker establishes ownership; refresh backs up edited content, removal preserves edits. No global hooks, state, lock file or receipts. |
 | Native platform | `forge_read`, `forge_routes`, `forge`, `native_delivery` | Separates read transport, route construction, response decoding, and explicit mutation. The forge owns CI, protection, review, and merge. |
@@ -99,7 +99,7 @@ only on a lower layer. Layer 0 contains pure rules and models.
 | `report` | 0 | `diagnostic`, `observation_model` |
 | `selection` | 2 | `assets`, `declaration`, `delivery_model`, `diagnostic`, `identity`, `input`, `project` |
 | `self_update` | 2 | `assets`, `diagnostic`, `process`, `report`, `skill` |
-| `setup` | 8 | `assets`, `config`, `diagnostic`, `guard`, `guidance`, `input`, `local_exclude`, `process`, `project`, `project_receipt`, `prompts`, `report`, `skill` |
+| `setup` | 8 | `assets`, `config`, `declaration`, `diagnostic`, `guard`, `guidance`, `input`, `local_exclude`, `process`, `project`, `project_receipt`, `prompts`, `report`, `skill` |
 | `skill` | 2 | `assets`, `diagnostic`, `report` |
 | `spec` | 0 | `declaration`, `diagnostic`, `identity`, `label_rules`, `template_rules` |
 | `template_rules` | 0 | `declaration` |
@@ -165,6 +165,7 @@ flowchart TD
   setup --> assets
   setup --> guard
   setup --> project_receipt
+  setup --> declaration
   config --> project_receipt
   guard --> config
   guard --> project

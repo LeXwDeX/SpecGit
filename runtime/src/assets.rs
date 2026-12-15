@@ -905,15 +905,29 @@ impl AssetStore {
         {
             return Ok(None);
         }
-        let expected_receipt = receipt_path.canonicalize().map_err(|_| io_error())?;
-        // A removed leaf (or its parent directory) cannot be canonicalized.
-        // The journal path must exactly equal the selected absolute path.
+        // Resolve the selected paths before reading journals so a bad path is
+        // reported ahead of unrelated journal damage.
+        receipt_path.canonicalize().map_err(|_| io_error())?;
         safe_path(asset_path)?;
-        let expected_asset = if asset.bytes.is_some() {
-            asset_path.canonicalize().map_err(|_| io_error())?
-        } else {
-            asset_path.to_owned()
-        };
+        if asset.bytes.is_some() {
+            asset_path.canonicalize().map_err(|_| io_error())?;
+        }
+        let records = Self::load_proof_records(roots)?;
+        Self::prove_pair(
+            &records,
+            receipt.digest().expect("present receipt"),
+            receipt_path,
+            receipt,
+            asset_path,
+            asset,
+            asset_digest,
+            missing_diagnosis,
+        )
+    }
+
+    /// Committed journals, and rolled-back journals that retained entries, are
+    /// proof-bearing. Prepared and fully rolled-back journals prove nothing.
+    fn load_proof_records(roots: &[PathBuf]) -> Result<Vec<ProofRecord>, Diagnostic> {
         let mut paths = Vec::new();
         for root in roots {
             let directory = root.join("transactions");
@@ -959,16 +973,53 @@ impl AssetStore {
                 ));
             }
             if journal.state == "committed" || journal.state == "rolled_back_retaining" {
-                let mut journal = journal;
-                if journal.state == "rolled_back_retaining" {
-                    journal
-                        .entries
-                        .retain(|entry| journal.retained_paths.contains(&entry.path));
-                }
                 records.push((journal_path, before, journal));
             }
         }
-        let initial_digest = receipt.digest().expect("present receipt");
+        Ok(records)
+    }
+
+    /// Journal paths of every proof-bearing transaction in `roots`.
+    pub(crate) fn proof_journal_paths(roots: &[PathBuf]) -> Result<Vec<PathBuf>, Diagnostic> {
+        Ok(Self::load_proof_records(roots)?
+            .into_iter()
+            .map(|(path, _, _)| path)
+            .collect())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prove_pair(
+        records: &[ProofRecord],
+        initial_digest: String,
+        receipt_path: &Path,
+        receipt: &Snapshot,
+        asset_path: &Path,
+        asset: &Snapshot,
+        asset_digest: Option<&str>,
+        missing_diagnosis: bool,
+    ) -> Result<Option<Vec<Change>>, Diagnostic> {
+        let expected_receipt = receipt_path.canonicalize().map_err(|_| io_error())?;
+        // A removed leaf (or its parent directory) cannot be canonicalized.
+        // The journal path must exactly equal the selected absolute path.
+        safe_path(asset_path)?;
+        let expected_asset = if asset.bytes.is_some() {
+            asset_path.canonicalize().map_err(|_| io_error())?
+        } else {
+            asset_path.to_owned()
+        };
+        // A partially rolled-back journal proves only the entries it retained.
+        let records: Vec<(&PathBuf, &Snapshot, Vec<&Entry>)> = records
+            .iter()
+            .map(|(path, snapshot, journal)| {
+                let retaining = journal.state == "rolled_back_retaining";
+                let entries = journal
+                    .entries
+                    .iter()
+                    .filter(|entry| !retaining || journal.retained_paths.contains(&entry.path))
+                    .collect();
+                (path, snapshot, entries)
+            })
+            .collect();
         let mut queue = std::collections::VecDeque::from([(
             initial_digest.clone(),
             PermissionRecord::capture(receipt.permissions.as_ref()),
@@ -983,8 +1034,8 @@ impl AssetStore {
                 continue;
             }
             let mut receipt_found = false;
-            for (path, snapshot, journal) in &records {
-                let Some(receipt_entry) = journal.entries.iter().find(|e| {
+            for (path, snapshot, entries) in &records {
+                let Some(receipt_entry) = entries.iter().find(|e| {
                     safe_path(&e.path).is_ok()
                         && e.path.canonicalize().ok().as_deref() == Some(expected_receipt.as_path())
                         && e.after.as_deref() == Some(current.as_str())
@@ -996,11 +1047,11 @@ impl AssetStore {
                 // hide a contradictory one, and all are lock-time dependencies.
                 if !dependencies
                     .iter()
-                    .any(|proof: &Change| proof.path == *path)
+                    .any(|proof: &Change| proof.path == **path)
                 {
                     dependencies.push(Change {
-                        path: path.clone(),
-                        before: snapshot.clone(),
+                        path: (*path).clone(),
+                        before: (*snapshot).clone(),
                         after: snapshot.bytes.clone(),
                         permissions: snapshot.permissions.clone(),
                     });
@@ -1022,7 +1073,7 @@ impl AssetStore {
                     }
                     continue;
                 }
-                let asset_entry = journal.entries.iter().find(|e| {
+                let asset_entry = entries.iter().find(|e| {
                     safe_path(&e.path).is_ok()
                         && if asset.bytes.is_some() {
                             e.path.canonicalize().ok().as_deref() == Some(expected_asset.as_path())
@@ -1098,6 +1149,64 @@ impl AssetStore {
             ));
         }
         Ok((matched && !incomplete).then_some(dependencies))
+    }
+
+    /// Re-anchor every proof-bearing journal of a verified copy from the root
+    /// recorded at installation to the current root. Nothing is written: the
+    /// returned changes are the journal rewrites for the caller's one transaction,
+    /// and the in-memory records let the caller prove ownership before writing.
+    /// A journal that names a path outside the recorded root is not re-anchored
+    /// silently; it refuses the whole claim.
+    pub(crate) fn rebase_journals(
+        roots: &[PathBuf],
+        recorded: &Path,
+        current: &Path,
+    ) -> Result<RebasedJournals, Diagnostic> {
+        let mut records = Self::load_proof_records(roots)?;
+        let mut changes = Vec::new();
+        for (path, snapshot, journal) in &mut records {
+            let outside = |path: &Path| {
+                error(
+                    Code::OwnershipConflict,
+                    &format!(
+                        "A retained transaction journal names {} outside the recorded root; the receipt root cannot be claimed.",
+                        path.display()
+                    ),
+                )
+            };
+            for entry in &mut journal.entries {
+                entry.path = rebase_path(&entry.path, recorded, current)
+                    .ok_or_else(|| outside(&entry.path))?;
+            }
+            for retained in &mut journal.retained_paths {
+                *retained =
+                    rebase_path(retained, recorded, current).ok_or_else(|| outside(retained))?;
+            }
+            for directory in &mut journal.created_directories {
+                directory.path = rebase_path(&directory.path, recorded, current)
+                    .ok_or_else(|| outside(&directory.path))?;
+            }
+            if !journal.valid() {
+                return Err(error(
+                    Code::RollbackConflict,
+                    "A re-anchored transaction journal has invalid ownership state.",
+                ));
+            }
+            let bytes = serde_json::to_vec_pretty(&*journal).map_err(|_| io_error())?;
+            if bytes.len() > JOURNAL_LIMIT {
+                return Err(error(
+                    Code::InputLimit,
+                    "Transaction journal exceeds its size allowance.",
+                ));
+            }
+            changes.push(Change {
+                path: path.clone(),
+                permissions: snapshot.permissions.clone(),
+                before: snapshot.clone(),
+                after: Some(bytes),
+            });
+        }
+        Ok(RebasedJournals { records, changes })
     }
 
     fn owned_matching_at(
@@ -1829,7 +1938,57 @@ pub(crate) fn ordinary_windows_path(path: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsString::from_wide(&ordinary)))
 }
 
-#[derive(Serialize, Deserialize)]
+/// Replace a recorded root prefix component-wise; anything outside it is `None`.
+pub(crate) fn rebase_path(path: &Path, recorded: &Path, current: &Path) -> Option<PathBuf> {
+    let rest = path.strip_prefix(recorded).ok()?;
+    Some(if rest.as_os_str().is_empty() {
+        current.to_owned()
+    } else {
+        current.join(rest)
+    })
+}
+
+/// Journals re-anchored in memory, with the exact rewrites that persist them.
+pub(crate) struct RebasedJournals {
+    records: Vec<ProofRecord>,
+    changes: Vec<Change>,
+}
+impl RebasedJournals {
+    pub(crate) fn changes(&self) -> &[Change] {
+        &self.changes
+    }
+    /// The same ownership proof `owned_pair` performs, over the re-anchored
+    /// journals. `initial_digest` is the digest of the receipt as the journals
+    /// last wrote it, because the claim itself is not yet recorded.
+    pub(crate) fn owned_pair(
+        &self,
+        initial_digest: &str,
+        receipt_path: &Path,
+        receipt: &Snapshot,
+        asset_path: &Path,
+        asset: &Snapshot,
+        asset_digest: Option<&str>,
+    ) -> Result<bool, Diagnostic> {
+        if receipt.bytes.is_none() || (asset.bytes.is_none() && asset_digest.is_none()) {
+            return Ok(false);
+        }
+        Ok(AssetStore::prove_pair(
+            &self.records,
+            initial_digest.to_owned(),
+            receipt_path,
+            receipt,
+            asset_path,
+            asset,
+            asset_digest,
+            false,
+        )?
+        .is_some())
+    }
+}
+
+type ProofRecord = (PathBuf, Snapshot, Journal);
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Journal {
     version: u32,
@@ -1840,7 +1999,7 @@ struct Journal {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     created_directories: Vec<CreatedDirectory>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreatedDirectory {
     path: PathBuf,
@@ -1850,7 +2009,7 @@ struct CreatedDirectory {
     identity: Option<DirectoryIdentity>,
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct DirectoryIdentity {
     device: u64,
@@ -2612,6 +2771,22 @@ mod rollback_terminal_tests {
 #[cfg(test)]
 mod safe_path_diagnostic_tests {
     use super::*;
+
+    #[test]
+    fn rebase_path_follows_components_not_string_prefixes() {
+        let recorded = Path::new("/srv/a");
+        let current = Path::new("/home/b");
+        assert_eq!(
+            rebase_path(Path::new("/srv/a/.git/x"), recorded, current),
+            Some(PathBuf::from("/home/b/.git/x"))
+        );
+        assert_eq!(
+            rebase_path(Path::new("/srv/a"), recorded, current),
+            Some(PathBuf::from("/home/b"))
+        );
+        assert_eq!(rebase_path(Path::new("/srv/ab/x"), recorded, current), None);
+        assert_eq!(rebase_path(Path::new("/other/x"), recorded, current), None);
+    }
 
     #[test]
     fn rejected_relative_and_traversal_paths_are_named() {

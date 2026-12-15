@@ -420,13 +420,10 @@ pub(crate) async fn plan_named_with_executable(
             })
         })
         .transpose()?;
-    if previous.as_ref().is_some_and(|receipt| {
-        !valid_receipt(receipt)
-            || receipt.hooks.len() != 2
-            || !["pre-commit", "pre-push"]
-                .iter()
-                .all(|stage| receipt.hooks.contains_key(*stage))
-    }) {
+    if previous
+        .as_ref()
+        .is_some_and(|receipt| !valid_receipt(receipt) || !complete_inventory(receipt))
+    {
         return Err(rejected(
             "The Git-hook ownership receipt version or inventory is unsupported.",
         ));
@@ -840,18 +837,10 @@ pub async fn health_plan(
         let script = std::str::from_utf8(snapshot.bytes.as_deref().unwrap_or_default())
             .map_err(|_| rejected("The recorded Git hook is not UTF-8."))?;
         hook_shebang(script)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if snapshot
-                .permissions
-                .as_ref()
-                .is_none_or(|mode| mode.mode() & 0o111 == 0)
-            {
-                return Err(rejected(
-                    "The recorded Git hook is not executable; restore its permissions explicitly.",
-                ));
-            }
+        if !runnable_hook(&snapshot) {
+            return Err(rejected(
+                "The recorded Git hook is not executable; restore its permissions explicitly.",
+            ));
         }
         if script.matches(&hook.block).count() != 1 {
             return Err(rejected(
@@ -947,12 +936,7 @@ async fn owner(process: &Process, root: &Path, hook: &Path) -> Result<Option<Pat
             else {
                 continue;
             };
-            if !valid_receipt(&receipt)
-                || receipt.hooks.len() != 2
-                || !["pre-commit", "pre-push"]
-                    .iter()
-                    .all(|stage| receipt.hooks.contains_key(*stage))
-            {
+            if !valid_receipt(&receipt) || !complete_inventory(&receipt) {
                 continue;
             }
             let Some(recorded) = receipt.hooks.get(stage) else {
@@ -1600,6 +1584,24 @@ impl Unbound {
     }
 }
 
+/// Whether Git can run this hook file: on Unix an execute bit must be set.
+/// Other platforms have no such bit and are not judged.
+fn runnable_hook(snapshot: &Snapshot) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        snapshot
+            .permissions
+            .as_ref()
+            .is_some_and(|mode| mode.mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = snapshot;
+        true
+    }
+}
+
 fn read_dependency(path: &Path) -> Result<Change, Diagnostic> {
     let snapshot = Snapshot::read(path)?;
     Ok(Change {
@@ -1609,6 +1611,181 @@ fn read_dependency(path: &Path) -> Result<Change, Diagnostic> {
         permissions: snapshot.permissions,
     })
 }
+/// Re-anchor the hook receipts of a verified copy. Each recorded hook path
+/// moves from the recorded root to the current one, and the current hook file
+/// must still contain the recorded managed block exactly once. A hook outside
+/// the recorded root (an external hooks directory) is never re-anchored, and
+/// the moved path must be the hook Git now runs (`hook_root`), as the guard
+/// planner requires on the next refresh. A hook that Git could not execute is
+/// refused too, as is a hook whose first line is not a supported shell shebang (`hook_shebang`), as `health_plan` would report it. Besides the receipt rewrites,
+/// the inspected hook files are returned as read dependencies for the caller to
+/// recheck before writing.
+pub(crate) fn rebased_receipts(
+    private: &Path,
+    recorded: &Path,
+    current: &Path,
+    hook_root: &Path,
+    journals: &assets::RebasedJournals,
+) -> Result<(Vec<Change>, Vec<Change>), Diagnostic> {
+    let refuse = |message: &str| {
+        Diagnostic::new(
+            Code::OwnershipConflict,
+            "git_guard",
+            message,
+            "Keep the hooks and receipts as they are; restore the recorded managed hook blocks in this checkout, then preview the claim again.",
+        )
+    };
+    let mut changes = Vec::new();
+    let mut dependencies = Vec::new();
+    // The independent and the setup guard receipt never coexist; doctor and
+    // setup preserve both and refuse, so a claim must not re-anchor both.
+    if ["setup-guard-hooks.json", "guard-hooks.json"]
+        .iter()
+        .try_fold(0, |present, name| {
+            Snapshot::read(&private.join(name)).map(|s| present + usize::from(s.bytes.is_some()))
+        })?
+        == 2
+    {
+        return Err(refuse(
+            "Independent and setup guard sources both claim this worktree; preserve both receipts and reconcile the recorded transaction before claiming.",
+        ));
+    }
+    for name in ["setup-guard-hooks.json", "guard-hooks.json"] {
+        let path = private.join(name);
+        let snapshot = Snapshot::read(&path)?;
+        let Some(bytes) = &snapshot.bytes else {
+            continue;
+        };
+        let mut receipt: Receipt =
+            serde_json::from_value(crate::input::json(bytes, 1_048_576, 16)?)
+                .map_err(|_| refuse("The recorded Git guard receipt is malformed."))?;
+        if !valid_receipt(&receipt) {
+            return Err(refuse("The recorded Git guard receipt is unsupported."));
+        }
+        // Exactly the two guard hooks, as `health_plan` requires; a receipt that
+        // lost one would claim fine and then fail doctor.
+        if !complete_inventory(&receipt) {
+            return Err(refuse(
+                "The recorded Git guard receipt does not list exactly the pre-commit and pre-push hooks.",
+            ));
+        }
+        let mut inspected = Vec::new();
+        for (stage, hook) in &mut receipt.hooks {
+            let moved = assets::rebase_path(&hook.path, recorded, current).ok_or_else(|| {
+                refuse("A recorded Git hook lies outside the recorded project root.")
+            })?;
+            if moved != hook_root.join(stage) {
+                return Err(refuse(
+                    "A recorded Git hook no longer matches the effective hooks path of this checkout.",
+                ));
+            }
+            let current_hook = Snapshot::read(&moved)?;
+            let present = current_hook.bytes.as_deref().is_some_and(|contents| {
+                valid_block(stage, &hook.block)
+                    && contents
+                        .windows(hook.block.len())
+                        .filter(|part| *part == hook.block.as_bytes())
+                        .count()
+                        == 1
+            });
+            if !present {
+                return Err(refuse(
+                    "A recorded Git hook no longer contains its managed block exactly once.",
+                ));
+            }
+            if !runnable_hook(&current_hook) {
+                return Err(Diagnostic::new(
+                    Code::OwnershipConflict,
+                    "git_guard",
+                    &format!(
+                        "The Git {stage} hook is not executable, so Git could not run its guard: {}.",
+                        moved.display()
+                    ),
+                    "Nothing was changed. Restore its execute permission (for example `chmod +x` on that file), then preview the claim again.",
+                ));
+            }
+            // Git runs the hook through its first line; `health_plan` judges the
+            // same way, and a hook another interpreter would run fails there.
+            let script = current_hook
+                .bytes
+                .as_deref()
+                .and_then(|contents| std::str::from_utf8(contents).ok());
+            if script.is_none_or(|script| hook_shebang(script).is_err()) {
+                return Err(Diagnostic::new(
+                    Code::OwnershipConflict,
+                    "git_guard",
+                    &format!(
+                        "The Git {stage} hook is not valid UTF-8 or does not start with a supported shell shebang, so Git could not run its guard: {}.",
+                        moved.display()
+                    ),
+                    "Nothing was changed. Restore the first line the guard generates (`#!/bin/sh`) in that hook, then preview the claim again.",
+                ));
+            }
+            dependencies.push(Change {
+                path: moved.clone(),
+                before: current_hook.clone(),
+                after: current_hook.bytes.clone(),
+                permissions: current_hook.permissions.clone(),
+            });
+            inspected.push((moved.clone(), current_hook));
+            hook.path = moved;
+        }
+        let after = serde_json::to_vec_pretty(&receipt)
+            .map_err(|_| Diagnostic::input("The Git guard receipt cannot be represented."))?;
+        // A setup receipt must stay provable from the re-anchored transaction
+        // history, the proof `plan_named` demands of every hook on the next
+        // refresh. A receipt whose digest the history never recorded (for example
+        // an edited generation) would be accepted here and rejected there.
+        if name == "setup-guard-hooks.json" {
+            let before = snapshot.digest().expect("present receipt");
+            let rewritten = Snapshot {
+                bytes: Some(after.clone()),
+                permissions: snapshot.permissions.clone(),
+            };
+            for (hook_path, hook_snapshot) in &inspected {
+                if !journals.owned_pair(
+                    &before,
+                    &path,
+                    &rewritten,
+                    hook_path,
+                    hook_snapshot,
+                    None,
+                )? {
+                    return Err(refuse(
+                        "The setup guard receipt or a hook's ownership and permissions cannot be proved from the recorded history.",
+                    ));
+                }
+            }
+        }
+        changes.push(Change {
+            path,
+            permissions: snapshot.permissions.clone(),
+            before: snapshot,
+            after: Some(after),
+        });
+    }
+    if changes.is_empty() {
+        // Without a receipt `health_plan` refuses a hook carrying a SpecGit
+        // marker, as no worktree owns it; the claim cannot make it owned.
+        for stage in ["pre-commit", "pre-push"] {
+            let path = hook_root.join(stage);
+            let hook = Snapshot::read(&path)?;
+            let marker = b"specgit-v2:pre-";
+            if hook
+                .bytes
+                .as_deref()
+                .is_some_and(|contents| contents.windows(marker.len()).any(|part| part == marker))
+            {
+                return Err(refuse(&format!(
+                    "The Git {stage} hook contains a SpecGit marker but no Git guard ownership receipt exists: {}.",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok((changes, dependencies))
+}
+
 fn valid_block(stage: &str, block: &str) -> bool {
     block.starts_with(&format!("# >>> specgit-v2:{stage}:start >>>\n"))
         && block.ends_with(&format!("# <<< specgit-v2:{stage}:end <<<\n"))
@@ -1616,6 +1793,14 @@ fn valid_block(stage: &str, block: &str) -> bool {
             line.starts_with("specgit guard --stage ")
                 || (line.starts_with('\'') && line.contains(&format!("\' guard --stage {stage}")))
         })
+}
+
+/// The guard owns exactly its `pre-commit` and `pre-push` hooks.
+fn complete_inventory(receipt: &Receipt) -> bool {
+    receipt.hooks.len() == 2
+        && ["pre-commit", "pre-push"]
+            .iter()
+            .all(|stage| receipt.hooks.contains_key(*stage))
 }
 
 fn valid_receipt(receipt: &Receipt) -> bool {
