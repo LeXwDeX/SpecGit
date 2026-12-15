@@ -433,6 +433,9 @@ pub(crate) async fn plan_named_with_executable(
     }
     let mut changes = vec![];
     let mut recorded = BTreeMap::new();
+    // Recorded hooks whose mode this plan changes, with the mode before and after.
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut regrants: Vec<(&str, u32, u32)> = vec![];
     for stage in ["pre-commit", "pre-push"] {
         let old = previous
             .as_ref()
@@ -499,19 +502,25 @@ pub(crate) async fn plan_named_with_executable(
                 match mode {
                     // The owner may already execute it: leave the mode alone.
                     Some(mode) if mode & 0o100 != 0 => {}
-                    // A hook this project has not recorded yet that only group or
-                    // other users may execute: Git run by the owner checks only the
-                    // owner's execute bit, so add
-                    // the owner's execute bit and nothing else. A recorded hook keeps
-                    // its mode, because the record and the file must stay equal.
+                    // A hook that only group or other users may execute: Git run
+                    // by the owner checks only the owner's execute bit, so add
+                    // that bit and nothing else. For an already recorded hook the
+                    // setup receipt below moves to a new generation in the same
+                    // transaction, so the ownership proof follows the new record.
                     Some(mode) if mode & 0o111 != 0 => {
-                        if old.is_none() {
-                            change.permissions =
-                                Some(std::fs::Permissions::from_mode(mode | 0o100));
-                        }
+                        change.permissions = Some(std::fs::Permissions::from_mode(mode | 0o100));
                     }
                     // No execute bit at all, or a new file: an ordinary 0755 script.
                     _ => change.permissions = Some(std::fs::Permissions::from_mode(0o755)),
+                }
+                if old.is_some()
+                    && let (Some(before), Some(after)) = (
+                        change.before.permissions.as_ref().map(|p| p.mode()),
+                        change.permissions.as_ref().map(|p| p.mode()),
+                    )
+                    && before & 0o7777 != after & 0o7777
+                {
+                    regrants.push((stage, before & 0o7777, after & 0o7777));
                 }
             }
         }
@@ -549,6 +558,12 @@ pub(crate) async fn plan_named_with_executable(
         }
     }
     let generation = match previous.as_ref().and_then(|r| r.generation.clone()) {
+        // A mode change alone leaves the receipt bytes, and so the receipt digest
+        // the ownership proof starts from, unchanged. Only the setup receipt carries
+        // that proof; derive a new generation so the transaction also rewrites it.
+        Some(generation) if name == "setup-guard-hooks.json" && !regrants.is_empty() => {
+            Some(regranted_generation(&generation, &regrants))
+        }
         Some(generation) => Some(generation),
         None if name == "setup-guard-hooks.json" && !uninstall => Some(new_generation()?),
         None => None,
@@ -1636,7 +1651,7 @@ fn executable_only_by_others(snapshot: &Snapshot) -> bool {
 /// The remedy for a hook without the owner's execute bit. Doctor runs this check
 /// before it proves ownership, so it covers both causes: a hook changed after it
 /// was recorded, and a record that never had the owner's bit.
-const OWNER_EXECUTE_REMEDY: &str = "Git run by the hook's owner needs the owner's execute bit. If the hook was changed after SpecGit recorded it, restore its recorded mode on that file (`chmod u+x` when only the owner's execute bit was removed). If the record itself lacks the owner's execute bit (left by an older version; `chmod u+x` alone then reports `ownership_conflict`), keep the file at its recorded mode (undo an earlier `chmod u+x` with `chmod u-x`) and run `specgit setup --remove-hook-purpose guard`, then `chmod u+x` on that file, then `specgit setup --hook-purpose guard` (for a guard installed with `specgit guard --install`, use `specgit guard --uninstall` and `specgit guard --install`). While another worktree of this repository still uses the shared guard hooks (SpecGit is initialized there or the guard is set up there), setup keeps those hooks and their record, so remove those worktrees before the setup steps. Nothing was changed.";
+const OWNER_EXECUTE_REMEDY: &str = "Git run by the hook's owner needs the owner's execute bit. If the hook was changed after SpecGit recorded it, restore its recorded mode on that file (`chmod u+x` when only the owner's execute bit was removed). If the record itself lacks the owner's execute bit (left by an older version; for a guard set up with `specgit setup`, `chmod u+x` alone then reports `ownership_conflict`), first put that file back at its recorded mode (for example undo an earlier `chmod u+x` with `chmod u-x`), then run `specgit setup --hook-purpose guard` in the worktree that owns the guard (once the guard is in shared custody, in any worktree that uses it): it adds the owner's execute bit and records it in the same transaction. For a guard installed with `specgit guard --install`, `chmod u+x` on that file or `specgit guard --install` is enough. Nothing was changed.";
 
 /// The diagnostic for a recorded hook that Git would not run.
 fn hook_not_runnable(stage: &str, path: &Path, snapshot: &Snapshot) -> Diagnostic {
@@ -1881,6 +1896,17 @@ fn valid_receipt(receipt: &Receipt) -> bool {
             .is_some_and(|g| g.len() == 64 && g.bytes().all(|b| b.is_ascii_hexdigit())),
         _ => false,
     }
+}
+/// The generation after a recorded hook gains the owner's execute bit. It is a
+/// pure function of the previous generation and the mode changes, so a preview,
+/// the apply and the lock-time replan all name the same value.
+fn regranted_generation(previous: &str, regrants: &[(&str, u32, u32)]) -> String {
+    let mut identity = previous.as_bytes().to_vec();
+    identity.extend_from_slice(b"specgit-owner-execute-v1");
+    for (stage, before, after) in regrants {
+        identity.extend_from_slice(format!("\n{stage}:{before:o}:{after:o}").as_bytes());
+    }
+    crate::assets::hash(&identity)
 }
 fn new_generation() -> Result<String, Diagnostic> {
     let mut bytes = [0u8; 32];
@@ -2483,5 +2509,38 @@ mod coordinated_health_tests {
         let mut different = receipt;
         different.after = Some(b"different target".to_vec());
         assert!(guard.covered_by(&plan(vec![hook, different])).is_err());
+    }
+}
+
+#[cfg(test)]
+mod regranted_generation_tests {
+    use super::*;
+
+    fn receipt(generation: String) -> Receipt {
+        Receipt {
+            version: 2,
+            generation: Some(generation),
+            hooks: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn a_regranted_generation_is_deterministic_valid_and_new() {
+        let previous = "a".repeat(64);
+        let regrants = [("pre-commit", 0o654, 0o754), ("pre-push", 0o645, 0o745)];
+        let first = regranted_generation(&previous, &regrants);
+        assert_eq!(first, regranted_generation(&previous, &regrants));
+        assert_ne!(first, previous);
+        assert!(valid_receipt(&receipt(first.clone())));
+        // Each input changes the result: the stage set, the modes and the source.
+        assert_ne!(first, regranted_generation(&previous, &regrants[..1]));
+        assert_ne!(
+            first,
+            regranted_generation(
+                &previous,
+                &[("pre-commit", 0o654, 0o754), ("pre-push", 0o655, 0o755)]
+            )
+        );
+        assert_ne!(first, regranted_generation(&"b".repeat(64), &regrants));
     }
 }
