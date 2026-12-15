@@ -1069,3 +1069,274 @@ fn a_claim_that_leaves_doctor_failing_is_rolled_back_with_the_receipt_intact() {
         "the receipt must still record the original root"
     );
 }
+
+/// A backup in the exact format `specgit migrate` writes before it retires v1
+/// assets (`migration/<preview_sha256>.json` with `version`, `root`, `git_dir`,
+/// `preview_sha256` and `entries[{path, sha256, base64, readonly}]`). It is
+/// built from that format rather than by running `migrate`, which needs a v1
+/// project with forge evidence that the initialized fixture does not have.
+/// `edit` may damage the document; the returned path is the file in the copy.
+fn write_migration_backup(pair: &Pair, name: &str, edit: impl FnOnce(&mut Value)) -> PathBuf {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let retired = b"scope: old\n";
+    let mut backup = json!({
+        "version": 2,
+        "root": pair.original,
+        "git_dir": pair.original.join(".git"),
+        "preview_sha256": name,
+        "entries": [{
+            "path": pair.original.join("spec_git/scopes/old.yaml"),
+            "sha256": specgit::assets::hash(retired),
+            "base64": STANDARD.encode(retired),
+            "readonly": false,
+        }],
+    });
+    edit(&mut backup);
+    let directory = pair.copy.join(".git/specgit-v2/migration");
+    fs::create_dir_all(&directory).unwrap();
+    let path = directory.join(format!("{name}.json"));
+    fs::write(&path, serde_json::to_vec(&backup).unwrap()).unwrap();
+    path
+}
+
+fn backup_name(seed: &str) -> String {
+    specgit::assets::hash(seed.as_bytes())
+}
+
+#[test]
+fn a_migration_backup_naming_the_recorded_root_is_kept_and_the_claim_succeeds() {
+    let pair = Pair::new();
+    let plain = pair.preview();
+    let name = backup_name("first");
+    let backup = write_migration_backup(&pair, &name, |_| {});
+    let kept = fs::read(&backup).unwrap();
+    let before = tree(&pair.copy);
+
+    let report = pair.copy_run(&["setup", "--claim-root", "--dry-run"]);
+    assert_eq!(report["ok"], true, "{report}");
+    assert_eq!(before, tree(&pair.copy), "dry-run must write nothing");
+    let retained = report["evidence"]["retained_migration_backups"]
+        .as_array()
+        .unwrap();
+    assert_eq!(retained.len(), 1, "{report}");
+    assert_eq!(retained[0]["path"], json!(backup), "{report}");
+    assert_eq!(retained[0]["sha256"], json!(specgit::assets::hash(&kept)));
+    let note = retained[0]["note"].as_str().unwrap();
+    assert!(
+        note.contains("previous root") && note.contains("manual recovery only"),
+        "{note}"
+    );
+    let sha = report["evidence"]["preview_sha256"].as_str().unwrap();
+    assert_ne!(sha, plain, "the retained backup is part of the preview");
+    assert!(
+        !report["evidence"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|record| record["path"] == json!(backup)),
+        "a retained backup is never rewritten: {report}"
+    );
+
+    let claimed = pair.copy_run(&["setup", "--claim-root", "--expect", sha]);
+    assert_eq!(claimed["ok"], true, "{claimed}");
+    assert_eq!(claimed["status"], "claimed");
+    assert_eq!(
+        claimed["evidence"]["retained_migration_backups"][0]["path"],
+        json!(backup)
+    );
+    assert_eq!(
+        fs::read(&backup).unwrap(),
+        kept,
+        "the backup bytes are kept as found"
+    );
+    let doctor = pair.copy_run(&["doctor", "--offline"]);
+    assert_eq!(doctor["ok"], true, "{doctor}");
+    // Rolling the claim back also leaves the backup alone.
+    let rolled = pair.copy_run(&[
+        "setup",
+        "--claim-root",
+        "--rollback",
+        claimed["evidence"]["transaction"]["transaction"]
+            .as_str()
+            .unwrap(),
+    ]);
+    assert_eq!(rolled["ok"], true, "{rolled}");
+    assert_eq!(fs::read(&backup).unwrap(), kept);
+}
+
+#[test]
+fn a_migration_backup_added_or_changed_after_the_preview_invalidates_it() {
+    let pair = Pair::new();
+    write_migration_backup(&pair, &backup_name("first"), |_| {});
+    let sha = pair.preview();
+
+    // A second backup that appears after the preview.
+    write_migration_backup(&pair, &backup_name("second"), |_| {});
+    let before = tree(&pair.copy);
+    let added = pair.copy_run(&["setup", "--claim-root", "--expect", &sha]);
+    assert_eq!(added["ok"], false, "{added}");
+    assert_eq!(first_code(&added), "concurrent_edit", "{added}");
+    assert_eq!(before, tree(&pair.copy), "a stale preview writes nothing");
+
+    // A reviewed backup whose bytes change after the preview.
+    let pair = Pair::new();
+    let backup = write_migration_backup(&pair, &backup_name("first"), |_| {});
+    let sha = pair.preview();
+    let mut text = fs::read(&backup).unwrap();
+    text.push(b'\n');
+    fs::write(&backup, text).unwrap();
+    let before = tree(&pair.copy);
+    let changed = pair.copy_run(&["setup", "--claim-root", "--expect", &sha]);
+    assert_eq!(changed["ok"], false, "{changed}");
+    assert_eq!(first_code(&changed), "concurrent_edit", "{changed}");
+    assert_eq!(before, tree(&pair.copy), "a stale preview writes nothing");
+}
+
+#[test]
+fn a_migration_backup_changed_while_the_claim_holds_its_lock_fails_the_claim() {
+    let pair = Pair::new();
+    let backup = write_migration_backup(&pair, &backup_name("first"), |_| {});
+    let sha = pair.preview();
+    let pause = tempfile::tempdir().unwrap();
+    let child = pair
+        .fixture_command(&pair.copy, &["setup", "--claim-root", "--expect", &sha])
+        .env("SPECGIT_FIXTURE_ASSET_PAUSE", "before-write:0")
+        .env("SPECGIT_FIXTURE_ASSET_PAUSE_DIR", pause.path())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !pause.path().join("ready").exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the claim never paused"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let mut text = fs::read(&backup).unwrap();
+    text.push(b'\n');
+    fs::write(&backup, text).unwrap();
+    let edited = without_transactions(tree(&pair.copy));
+    fs::write(pause.path().join("go"), b"go").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(first_code(&report), "concurrent_edit", "{report}");
+    assert_eq!(edited, without_transactions(tree(&pair.copy)));
+}
+
+#[test]
+fn a_migration_file_that_is_not_an_authentic_backup_still_blocks_the_claim() {
+    type Edit = fn(&mut Value);
+    let cases: Vec<(&str, &str, Edit)> = vec![
+        ("digest differs from the name", "a", |backup| {
+            backup["preview_sha256"] = json!("f".repeat(64));
+        }),
+        ("root is another path", "b", |backup| {
+            backup["root"] = json!("/somewhere/else");
+        }),
+        ("root is missing", "c", |backup| {
+            backup.as_object_mut().unwrap().remove("root");
+        }),
+        ("unknown version", "d", |backup| {
+            backup["version"] = json!(1);
+        }),
+        ("entries are not a list", "e", |backup| {
+            backup["entries"] = json!("none");
+        }),
+    ];
+    for (what, seed, edit) in cases {
+        let pair = Pair::new();
+        let sha = pair.preview();
+        write_migration_backup(&pair, &backup_name(seed), edit);
+        assert_refused_unchanged(&pair, &["setup", "--claim-root", "--dry-run"]);
+        let before = tree(&pair.copy);
+        let apply = pair.copy_run(&["setup", "--claim-root", "--expect", &sha]);
+        assert_eq!(apply["ok"], false, "{what}: {apply}");
+        assert_eq!(first_code(&apply), "ownership_conflict", "{what}: {apply}");
+        assert_eq!(
+            before,
+            tree(&pair.copy),
+            "{what}: refusal must write nothing"
+        );
+    }
+}
+
+#[test]
+fn a_damaged_or_misplaced_migration_file_still_blocks_the_claim() {
+    let name = backup_name("shape");
+    type Install = fn(&Pair, &str);
+    let layouts: Vec<(&str, Install)> = vec![
+        ("truncated JSON", |pair: &Pair, name: &str| {
+            let path = write_migration_backup(pair, name, |_| {});
+            let bytes = fs::read(&path).unwrap();
+            fs::write(&path, &bytes[..bytes.len() - 20]).unwrap();
+        }),
+        ("not hexadecimal in the name", |pair: &Pair, name: &str| {
+            let path = write_migration_backup(pair, name, |_| {});
+            fs::rename(
+                &path,
+                path.with_file_name(format!("{}.json", "z".repeat(64))),
+            )
+            .unwrap();
+        }),
+        ("name is not a full digest", |pair: &Pair, name: &str| {
+            let path = write_migration_backup(pair, name, |_| {});
+            fs::rename(&path, path.with_file_name("backup.json")).unwrap();
+        }),
+        ("wrong extension", |pair: &Pair, name: &str| {
+            let path = write_migration_backup(pair, name, |_| {});
+            fs::rename(&path, path.with_file_name(format!("{name}.json.bak"))).unwrap();
+        }),
+        (
+            "outside the migration directory",
+            |pair: &Pair, name: &str| {
+                let path = write_migration_backup(pair, name, |_| {});
+                fs::rename(
+                    &path,
+                    pair.copy.join(format!(".git/specgit-v2/{name}.json")),
+                )
+                .unwrap();
+            },
+        ),
+        (
+            "nested below the migration directory",
+            |pair: &Pair, name: &str| {
+                let path = write_migration_backup(pair, name, |_| {});
+                let nested = path.parent().unwrap().join("nested");
+                fs::create_dir(&nested).unwrap();
+                fs::rename(&path, nested.join(format!("{name}.json"))).unwrap();
+            },
+        ),
+    ];
+    for (what, install) in layouts {
+        let pair = Pair::new();
+        let sha = pair.preview();
+        install(&pair, &name);
+        assert_refused_unchanged(&pair, &["setup", "--claim-root", "--dry-run"]);
+        let before = tree(&pair.copy);
+        let apply = pair.copy_run(&["setup", "--claim-root", "--expect", &sha]);
+        assert_eq!(apply["ok"], false, "{what}: {apply}");
+        assert_eq!(
+            before,
+            tree(&pair.copy),
+            "{what}: refusal must write nothing"
+        );
+    }
+}
+
+#[test]
+fn a_valid_backup_beside_a_tampered_one_still_blocks_the_claim() {
+    let pair = Pair::new();
+    let sha = pair.preview();
+    let good = write_migration_backup(&pair, &backup_name("good"), |_| {});
+    write_migration_backup(&pair, &backup_name("bad"), |backup| {
+        backup["version"] = json!(3);
+    });
+    let kept = fs::read(&good).unwrap();
+    assert_refused_unchanged(&pair, &["setup", "--claim-root", "--dry-run"]);
+    let apply = pair.copy_run(&["setup", "--claim-root", "--expect", &sha]);
+    assert_eq!(apply["ok"], false, "{apply}");
+    assert_eq!(fs::read(&good).unwrap(), kept);
+}

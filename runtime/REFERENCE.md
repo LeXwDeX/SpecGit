@@ -1407,7 +1407,22 @@ transaction. Before writing it proves, against the re-anchored records, that:
   refused;
 - without any Git guard receipt, neither effective hook carries a SpecGit
   marker (`doctor` refuses a marked hook no worktree owns);
-- no other file in the private state directory names the recorded root.
+- no other file in the private state directory names the recorded root, except
+  a migration backup (below).
+
+A `specgit migrate` backup, `migration/<preview_sha256>.json` in the private
+state directory, records the root it ran in. It is a historical copy of retired
+v1 assets for manual recovery, not ownership proof, and it authorizes no write.
+The claim keeps it byte for byte instead of refusing when the file name is
+64 hexadecimal digits, its JSON is a version 2 backup whose `preview_sha256`
+equals the file name, whose `root` is the recorded or the current root, and
+whose `entries` is a list (at most 48 MiB). The preview lists each kept backup
+in `retained_migration_backups` (`path`, `sha256` and a note that it still
+records the previous root and serves manual recovery only), so a backup added
+or changed after the preview changes `preview_sha256`; a backup changed after
+planning fails the claim with `concurrent_edit` like the other read
+dependencies. A migration file that is damaged, misnamed, outside `migration/`
+or recorded for another root is unrecognized state and refuses the claim.
 
 Any difference is `ownership_conflict` and nothing is written. The inspected
 Skills, guidance files, `AGENTS.override.md`, host settings and Git hooks (content and permissions)
