@@ -1425,7 +1425,7 @@ transaction. Before writing it proves, against the re-anchored records, that:
 - without any Git guard receipt, neither effective hook carries a SpecGit
   marker (`doctor` refuses a marked hook no worktree owns);
 - no other file in the private state directory names the recorded root, except
-  a migration backup (below).
+  a migration backup or a watch subscription state (below).
 
 A `specgit migrate` backup, `migration/<preview_sha256>.json` in the private
 state directory, records the root it ran in. It is a historical copy of retired
@@ -1441,6 +1441,25 @@ planning fails the claim with `concurrent_edit` like the other read
 dependencies. A migration file that names the recorded root but is damaged,
 misnamed, outside `migration/` or recorded for another root is unrecognized
 state and refuses the claim.
+
+A `specgit watch` subscription made in the recorded root leaves
+`subscriptions/<key>/state.json` in the private state directory, whose identity
+names that worktree. It is the subscription's own record, not ownership proof,
+and the claim neither rewrites nor deletes it. The claim keeps it byte for byte
+instead of refusing when the directory name is 64 lowercase hexadecimal digits,
+the file is a regular file named `state.json`, its JSON is a version 2 state
+whose `events` is a list and whose `identity` (with only the known fields) hashes
+to that directory name, and whose `identity.worktree` is the recorded or the
+current root (at most the declaration size limit). The preview lists each kept
+state in `retained_subscriptions` (`path`, `sha256` and a note), so a subscription
+added or changed after the preview changes `preview_sha256`, and one changed
+after planning fails the claim with `concurrent_edit` like the other read
+dependencies; rolling the claim back leaves it alone. A subscription is not
+moved to the new root: `watch` in the claimed root keeps its own subscriptions,
+and the kept state remains inert. Anything else in the state directory that
+names the recorded root, such as a damaged or edited state, another file
+beside it, a misnamed or nested one, or a symbolic link, is unrecognized state
+and refuses the claim with `ownership_conflict` and no write.
 
 Any difference is `ownership_conflict` and nothing is written. The inspected
 Skills, guidance files, `AGENTS.override.md`, host settings and Git hooks (content and permissions)

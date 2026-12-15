@@ -105,16 +105,53 @@ fn is_migration_backup(bytes: &[u8], name_digest: &str, recorded: &Path, current
         && backup.get("entries").is_some_and(Value::is_array)
 }
 
+/// Whether a name is a SHA-256 digest in lowercase hexadecimal.
+fn is_digest(name: &str) -> bool {
+    name.len() == 64
+        && name
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// The digest a file directly inside `migration/` is named after, when its name
 /// has the shape of a migration backup.
 fn backup_name_digest<'a>(path: &'a Path, directory: &Path) -> Option<&'a str> {
     let digest = path.file_name()?.to_str()?.strip_suffix(".json")?;
-    (path.parent() == Some(directory)
-        && digest.len() == 64
-        && digest
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
-    .then_some(digest)
+    (path.parent() == Some(directory) && is_digest(digest)).then_some(digest)
+}
+
+/// The key a file `subscriptions/<key>/state.json` belongs to, when its place
+/// has the shape of a watch subscription state.
+fn subscription_key<'a>(path: &'a Path, directory: &Path) -> Option<&'a str> {
+    if path.file_name()? != "state.json" {
+        return None;
+    }
+    let held = path.parent()?;
+    let key = held.file_name()?.to_str()?;
+    (held.parent() == Some(directory) && is_digest(key)).then_some(key)
+}
+
+/// The persisted state of a `specgit watch` subscription made in the recorded
+/// root, `subscriptions/<key>/state.json`. It is the subscription's own record
+/// (version 2, an identity whose key is its directory name, an event list), not
+/// a record of ownership, and the claim neither rewrites nor deletes it. It is
+/// kept byte for byte only when its identity names the recorded or the current
+/// worktree.
+fn is_subscription_state(bytes: &[u8], key: &str, recorded: &Path, current: &Path) -> bool {
+    let Ok(Value::Object(mut state)) = crate::input::json(bytes, crate::declaration::MAX_BYTES, 24)
+    else {
+        return false;
+    };
+    let Some(identity) = state.remove("identity") else {
+        return false;
+    };
+    let Ok(identity) = serde_json::from_value::<crate::watch_store::Identity>(identity) else {
+        return false;
+    };
+    state.get("version") == Some(&json!(2))
+        && state.get("events").is_some_and(Value::is_array)
+        && identity.key() == key
+        && (identity.worktree == recorded || identity.worktree == current)
 }
 
 /// A path as it appears verbatim and inside a JSON string.
@@ -137,19 +174,27 @@ fn ends_path(next: Option<u8>) -> bool {
     })
 }
 
+/// Files kept byte for byte, each with the snapshot that was inspected.
+#[derive(Default)]
+struct Retained {
+    backups: Vec<(PathBuf, Snapshot)>,
+    subscriptions: Vec<(PathBuf, Snapshot)>,
+}
+
 /// Anything that still names the recorded root is a record the claim does not
 /// understand. Transaction directories are excluded: their journals are
 /// re-anchored explicitly and their backups preserve earlier bytes on purpose.
 /// An occurrence that is the start of the current root (a copy named after the
 /// original, such as `proj` and `proj-copy`) names the current root instead.
-/// Migration backups that still name the recorded root are recognized, kept
-/// unchanged and returned with the snapshot that was inspected.
+/// Migration backups and watch subscription states that still name the
+/// recorded root are recognized, kept unchanged and returned with the snapshot
+/// that was inspected.
 fn scan_for_recorded_root(
     state_root: &Path,
     recorded: &Path,
     current: &Path,
     handled: &BTreeSet<PathBuf>,
-) -> Result<Vec<(PathBuf, Snapshot)>, Diagnostic> {
+) -> Result<Retained, Diagnostic> {
     let needles = path_needles(recorded);
     let current_needles = path_needles(current);
     let names_recorded = |bytes: &[u8]| {
@@ -170,7 +215,8 @@ fn scan_for_recorded_root(
         .map(|store| store.join("transactions"))
         .collect();
     let backups = state_root.join("migration");
-    let mut retained = Vec::new();
+    let subscriptions = state_root.join("subscriptions");
+    let mut retained = Retained::default();
     let mut pending = vec![(state_root.to_owned(), 0usize)];
     let mut seen = 0usize;
     while let Some((directory, depth)) = pending.pop() {
@@ -212,8 +258,12 @@ fn scan_for_recorded_root(
                 continue;
             }
             let backup = backup_name_digest(&path, &backups);
+            let subscription = subscription_key(&path, &subscriptions);
+            let kept = backup.is_some() || subscription.is_some();
             let limit = if backup.is_some() {
                 BACKUP_FILE_LIMIT
+            } else if subscription.is_some() {
+                crate::declaration::MAX_BYTES as u64
             } else {
                 SCAN_FILE_LIMIT
             };
@@ -222,11 +272,11 @@ fn scan_for_recorded_root(
                     "A SpecGit state file is larger than the claim can verify.",
                 ));
             }
-            let snapshot = if backup.is_some() {
+            let snapshot = if kept {
                 let snapshot = Snapshot::read(&path)
                     .map_err(|_| refuse("A SpecGit state file cannot be read."))?;
                 // A file listed a moment ago that is now absent is unreadable
-                // state, as for every other file, not an empty backup.
+                // state, as for every other file, not an empty record.
                 if snapshot.bytes.is_none() {
                     return Err(refuse("A SpecGit state file cannot be read."));
                 }
@@ -256,10 +306,15 @@ fn scan_for_recorded_root(
             if !names_recorded(bytes) {
                 continue;
             }
-            let recognized =
+            let recognized_backup =
                 backup.is_some_and(|digest| is_migration_backup(bytes, digest, recorded, current));
+            let recognized_subscription = subscription
+                .is_some_and(|key| is_subscription_state(bytes, key, recorded, current));
             match snapshot {
-                Some(snapshot) if recognized => retained.push((path, snapshot)),
+                Some(snapshot) if recognized_backup => retained.backups.push((path, snapshot)),
+                Some(snapshot) if recognized_subscription => {
+                    retained.subscriptions.push((path, snapshot))
+                }
                 _ => {
                     return Err(refuse(&format!(
                         "An unrecognized SpecGit state file still names the recorded root: {}.",
@@ -269,7 +324,8 @@ fn scan_for_recorded_root(
             }
         }
     }
-    retained.sort_by(|a, b| a.0.cmp(&b.0));
+    retained.backups.sort_by(|a, b| a.0.cmp(&b.0));
+    retained.subscriptions.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(retained)
 }
 
@@ -460,28 +516,42 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
         ));
     }
     let handled: BTreeSet<PathBuf> = changes.iter().map(|change| change.path.clone()).collect();
-    let backups = scan_for_recorded_root(&state_root, &recorded, root, &handled)?;
-    // A retained backup is evidence of a precondition, not a record to rewrite:
+    let Retained {
+        backups,
+        subscriptions,
+    } = scan_for_recorded_root(&state_root, &recorded, root, &handled)?;
+    // A retained file is evidence of a precondition, not a record to rewrite:
     // its exact bytes join the preview digest and the pre-write recheck.
-    let retained: Vec<Value> = backups
-        .iter()
-        .map(|(path, snapshot)| {
-            json!({
-                "path": path,
-                "sha256": snapshot.digest(),
-                "note": "Kept byte for byte. It still records the previous root and serves manual recovery only; it is not ownership proof and authorizes no write.",
-            })
-        })
-        .collect();
+    let list = |files: &[(PathBuf, Snapshot)], note: &str| -> Vec<Value> {
+        files
+            .iter()
+            .map(
+                |(path, snapshot)| json!({"path": path, "sha256": snapshot.digest(), "note": note}),
+            )
+            .collect()
+    };
+    let retained = list(
+        &backups,
+        "Kept byte for byte. It still records the previous root and serves manual recovery only; it is not ownership proof and authorizes no write.",
+    );
+    let retained_subscriptions = list(
+        &subscriptions,
+        "Kept byte for byte. It is a watch subscription made in the previous root; it still names that root, is not ownership proof and authorizes no write. The claim neither rewrites nor deletes it.",
+    );
     // Each inspected snapshot moves into its dependency as `before`; `after`
     // repeats its bytes, as every unchanged read dependency does, so a backup
     // of tens of MiB is held twice while the plan lives.
-    dependencies.extend(backups.into_iter().map(|(path, snapshot)| Change {
-        path,
-        after: snapshot.bytes.clone(),
-        permissions: snapshot.permissions.clone(),
-        before: snapshot,
-    }));
+    dependencies.extend(
+        backups
+            .into_iter()
+            .chain(subscriptions)
+            .map(|(path, snapshot)| Change {
+                path,
+                after: snapshot.bytes.clone(),
+                permissions: snapshot.permissions.clone(),
+                before: snapshot,
+            }),
+    );
 
     let evidence = json!({
         "scope": "project",
@@ -492,6 +562,7 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
         "records": changes.iter().map(describe).collect::<Vec<_>>(),
         "permission_changes": journals.executable_gains(),
         "retained_migration_backups": retained,
+        "retained_subscriptions": retained_subscriptions,
         "written": false,
     });
     Ok(Plan {
