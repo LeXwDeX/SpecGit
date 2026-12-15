@@ -316,9 +316,9 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
     };
     let old_digest = snapshot.digest().expect("present receipt");
 
-    let journals = AssetStore::rebase_journals(&proof_stores(&state_root), &recorded, root)?;
+    let mut journals = AssetStore::rebase_journals(&proof_stores(&state_root), &recorded, root)?;
     let (guard_receipts, mut dependencies) =
-        crate::guard::rebased_receipts(&state_root, &recorded, root, hook_root, &journals)?;
+        crate::guard::rebased_receipts(&state_root, &recorded, root, hook_root, &mut journals)?;
 
     // The remainder of the receipt must match the disk exactly and be provable
     // from the re-anchored history, the same proof refresh will later perform.
@@ -482,6 +482,7 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
         "current_root": root,
         "verified": verified,
         "records": changes.iter().map(describe).collect::<Vec<_>>(),
+        "permission_changes": journals.executable_gains(),
         "retained_migration_backups": retained,
         "written": false,
     });
