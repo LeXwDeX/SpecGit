@@ -1532,10 +1532,14 @@ fn setup_in_the_owner_worktree_regrants_a_guard_that_a_linked_worktree_borrows()
 fn doctor_in_a_borrowing_worktree_reports_a_shared_hook_git_would_skip() {
     for mode in [0o644, 0o654, 0o645, 0o655] {
         let (f, _parent, sibling) = owner_with_borrower(mode);
-        let before = write_snapshot(&f.root);
+        let before = (write_snapshot(&f.root), write_snapshot(&sibling));
         let owner = doctor_guard(&f, &f.root);
         let borrower = doctor_guard(&f, &sibling);
-        assert_eq!(write_snapshot(&f.root), before, "{mode:o}: doctor wrote");
+        assert_eq!(
+            (write_snapshot(&f.root), write_snapshot(&sibling)),
+            before,
+            "{mode:o}: doctor wrote"
+        );
         assert_eq!(borrower["status"], "unknown", "{mode:o}: {borrower}");
         let diagnostic = &borrower["diagnostic"];
         assert_eq!(
@@ -1616,9 +1620,9 @@ fn doctor_in_a_borrowing_worktree_follows_an_independent_guard() {
         let hook = f.root.join(".git/hooks").join(stage);
         fs::set_permissions(&hook, fs::Permissions::from_mode(0o654)).unwrap();
     }
-    let before = write_snapshot(&f.root);
+    let before = (write_snapshot(&f.root), write_snapshot(&sibling));
     let borrower = doctor_guard(&f, &sibling);
-    assert_eq!(write_snapshot(&f.root), before);
+    assert_eq!((write_snapshot(&f.root), write_snapshot(&sibling)), before);
     assert_eq!(borrower["status"], "unknown", "{borrower}");
     assert_eq!(
         borrower["diagnostic"]["code"], "evidence_rejected",
