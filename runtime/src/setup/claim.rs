@@ -211,10 +211,14 @@ fn scan_for_recorded_root(
                 ));
             }
             let snapshot = if backup.is_some() {
-                Some(
-                    Snapshot::read(&path)
-                        .map_err(|_| refuse("A SpecGit state file cannot be read."))?,
-                )
+                let snapshot = Snapshot::read(&path)
+                    .map_err(|_| refuse("A SpecGit state file cannot be read."))?;
+                // A file listed a moment ago that is now absent is unreadable
+                // state, as for every other file, not an empty backup.
+                if snapshot.bytes.is_none() {
+                    return Err(refuse("A SpecGit state file cannot be read."));
+                }
+                Some(snapshot)
             } else {
                 None
             };
@@ -450,8 +454,9 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
             })
         })
         .collect();
-    // Move each inspected backup into its dependency instead of cloning it: a
-    // backup may be tens of MiB.
+    // Each inspected snapshot moves into its dependency as `before`; `after`
+    // repeats its bytes, as every unchanged read dependency does, so a backup
+    // of tens of MiB is held twice while the plan lives.
     dependencies.extend(backups.into_iter().map(|(path, snapshot)| Change {
         path,
         after: snapshot.bytes.clone(),
