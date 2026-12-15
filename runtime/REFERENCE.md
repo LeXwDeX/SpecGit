@@ -1392,6 +1392,10 @@ transaction. Before writing it proves, against the re-anchored records, that:
 - every recorded guidance block is present exactly once and its ownership is
   provable;
 - every recorded host hook entry and read-only permission rule is intact;
+- when Codex is selected, no non-empty `AGENTS.override.md` hides the shared
+  `AGENTS.md` guidance (the check `doctor` applies); a blank override is fine;
+- a Git guard receipt lists exactly the `pre-commit` and `pre-push` hooks, and
+  the independent and the setup guard receipt do not both exist;
 - every recorded Git guard hook, moved into this root, is the hook Git now
   runs (the effective hooks path), still contains its recorded block and, on
   Unix, is executable (the check `doctor` applies); a hook without an execute
@@ -1400,7 +1404,7 @@ transaction. Before writing it proves, against the re-anchored records, that:
 - no other file in the private state directory names the recorded root.
 
 Any difference is `ownership_conflict` and nothing is written. The inspected
-Skills, guidance files, host settings and Git hooks (content and permissions)
+Skills, guidance files, `AGENTS.override.md`, host settings and Git hooks (content and permissions)
 stay read dependencies of the transaction: an edit after planning and before
 the writes fails the claim with `concurrent_edit`, and the records are left as
 found. The claim then

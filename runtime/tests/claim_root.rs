@@ -735,6 +735,107 @@ fn a_git_hook_with_a_non_shell_shebang_blocks_the_claim_until_restored() {
     }
 }
 
+#[test]
+fn a_guard_receipt_missing_one_of_its_two_hooks_blocks_the_claim_until_restored() {
+    for stage in ["pre-push", "pre-commit"] {
+        let pair = Pair::new();
+        let sha = pair.preview();
+        let path = pair.copy.join(".git/specgit-v2/setup-guard-hooks.json");
+        let original = fs::read(&path).unwrap();
+        // Version and generation stay valid; only one hook entry is gone.
+        let mut value: Value = serde_json::from_slice(&original).unwrap();
+        value["hooks"].as_object_mut().unwrap().remove(stage);
+        fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+
+        for args in [
+            vec!["setup", "--claim-root", "--dry-run"],
+            vec!["setup", "--claim-root", "--expect", sha.as_str()],
+        ] {
+            assert_refused_unchanged(&pair, &args);
+            let report = pair.copy_run(&args);
+            assert!(
+                report["diagnostics"][0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("exactly the pre-commit and pre-push"),
+                "{stage}: {report}"
+            );
+        }
+
+        fs::write(&path, &original).unwrap();
+        let claimed = pair.copy_run(&["setup", "--claim-root", "--expect", &pair.preview()]);
+        assert_eq!(claimed["ok"], true, "{stage}: {claimed}");
+        let doctor = pair.copy_run(&["doctor", "--offline"]);
+        assert_eq!(doctor["ok"], true, "{stage}: {doctor}");
+    }
+}
+
+#[test]
+fn independent_and_setup_guard_receipts_together_block_the_claim_until_one_is_removed() {
+    let pair = Pair::new();
+    let sha = pair.preview();
+    let state = pair.copy.join(".git/specgit-v2");
+    // Doctor refuses a worktree that both guard sources claim; so must the claim.
+    fs::copy(
+        state.join("setup-guard-hooks.json"),
+        state.join("guard-hooks.json"),
+    )
+    .unwrap();
+    for args in [
+        vec!["setup", "--claim-root", "--dry-run"],
+        vec!["setup", "--claim-root", "--expect", sha.as_str()],
+    ] {
+        assert_refused_unchanged(&pair, &args);
+        let report = pair.copy_run(&args);
+        assert!(
+            report["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("both claim this worktree"),
+            "{report}"
+        );
+    }
+    fs::remove_file(state.join("guard-hooks.json")).unwrap();
+    let claimed = pair.copy_run(&["setup", "--claim-root", "--expect", &pair.preview()]);
+    assert_eq!(claimed["ok"], true, "{claimed}");
+    let doctor = pair.copy_run(&["doctor", "--offline"]);
+    assert_eq!(doctor["ok"], true, "{doctor}");
+}
+
+#[test]
+fn a_codex_override_that_shadows_the_shared_guidance_blocks_the_claim() {
+    let pair = Pair::new();
+    let sha = pair.preview();
+    let override_path = pair.copy.join("AGENTS.override.md");
+    fs::write(&override_path, "# Local Codex rules\n").unwrap();
+
+    for args in [
+        vec!["setup", "--claim-root", "--dry-run"],
+        vec!["setup", "--claim-root", "--expect", sha.as_str()],
+    ] {
+        assert_refused_unchanged(&pair, &args);
+        let report = pair.copy_run(&args);
+        assert_eq!(first_code(&report), "ownership_conflict", "{report}");
+        assert!(
+            report["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Codex override shadows"),
+            "{report}"
+        );
+    }
+
+    // A blank override hides nothing, exactly as doctor judges it.
+    fs::write(&override_path, "\n  \n").unwrap();
+    let claimed = pair.copy_run(&["setup", "--claim-root", "--expect", &pair.preview()]);
+    assert_eq!(claimed["ok"], true, "{claimed}");
+    // Removing the override never matters to the claim; a real one added later
+    // is doctor's finding and still is.
+    fs::remove_file(&override_path).unwrap();
+    let doctor = pair.copy_run(&["doctor", "--offline"]);
+    assert_eq!(doctor["ok"], true, "{doctor}");
+}
+
 /// Everything the claim may rewrite or must keep, except the transaction
 /// directories, which legitimately gain a rolled-back journal on failure.
 fn without_transactions(mut files: BTreeMap<PathBuf, Vec<u8>>) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -768,6 +869,9 @@ fn an_asset_changed_after_the_claim_was_planned_fails_the_claim_with_the_receipt
             let mut text = fs::read_to_string(&path).unwrap();
             text.push('\n');
             fs::write(path, text).unwrap();
+        }),
+        ("codex override", |root| {
+            fs::write(root.join("AGENTS.override.md"), "# Local override\n").unwrap();
         }),
         ("git guard hook", |root| {
             let path = root.join(".git/hooks/pre-commit");

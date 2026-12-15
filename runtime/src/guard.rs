@@ -420,13 +420,10 @@ pub(crate) async fn plan_named_with_executable(
             })
         })
         .transpose()?;
-    if previous.as_ref().is_some_and(|receipt| {
-        !valid_receipt(receipt)
-            || receipt.hooks.len() != 2
-            || !["pre-commit", "pre-push"]
-                .iter()
-                .all(|stage| receipt.hooks.contains_key(*stage))
-    }) {
+    if previous
+        .as_ref()
+        .is_some_and(|receipt| !valid_receipt(receipt) || !complete_inventory(receipt))
+    {
         return Err(rejected(
             "The Git-hook ownership receipt version or inventory is unsupported.",
         ));
@@ -939,12 +936,7 @@ async fn owner(process: &Process, root: &Path, hook: &Path) -> Result<Option<Pat
             else {
                 continue;
             };
-            if !valid_receipt(&receipt)
-                || receipt.hooks.len() != 2
-                || !["pre-commit", "pre-push"]
-                    .iter()
-                    .all(|stage| receipt.hooks.contains_key(*stage))
-            {
+            if !valid_receipt(&receipt) || !complete_inventory(&receipt) {
                 continue;
             }
             let Some(recorded) = receipt.hooks.get(stage) else {
@@ -1644,6 +1636,19 @@ pub(crate) fn rebased_receipts(
     };
     let mut changes = Vec::new();
     let mut dependencies = Vec::new();
+    // The independent and the setup guard receipt never coexist; doctor and
+    // setup preserve both and refuse, so a claim must not re-anchor both.
+    if ["setup-guard-hooks.json", "guard-hooks.json"]
+        .iter()
+        .try_fold(0, |present, name| {
+            Snapshot::read(&private.join(name)).map(|s| present + usize::from(s.bytes.is_some()))
+        })?
+        == 2
+    {
+        return Err(refuse(
+            "Independent and setup guard sources both claim this worktree; preserve both receipts and reconcile the recorded transaction before claiming.",
+        ));
+    }
     for name in ["setup-guard-hooks.json", "guard-hooks.json"] {
         let path = private.join(name);
         let snapshot = Snapshot::read(&path)?;
@@ -1655,6 +1660,13 @@ pub(crate) fn rebased_receipts(
                 .map_err(|_| refuse("The recorded Git guard receipt is malformed."))?;
         if !valid_receipt(&receipt) {
             return Err(refuse("The recorded Git guard receipt is unsupported."));
+        }
+        // Exactly the two guard hooks, as `health_plan` requires; a receipt that
+        // lost one would claim fine and then fail doctor.
+        if !complete_inventory(&receipt) {
+            return Err(refuse(
+                "The recorded Git guard receipt does not list exactly the pre-commit and pre-push hooks.",
+            ));
         }
         for (stage, hook) in &mut receipt.hooks {
             let moved = assets::rebase_path(&hook.path, recorded, current).ok_or_else(|| {
@@ -1734,6 +1746,14 @@ fn valid_block(stage: &str, block: &str) -> bool {
             line.starts_with("specgit guard --stage ")
                 || (line.starts_with('\'') && line.contains(&format!("\' guard --stage {stage}")))
         })
+}
+
+/// The guard owns exactly its `pre-commit` and `pre-push` hooks.
+fn complete_inventory(receipt: &Receipt) -> bool {
+    receipt.hooks.len() == 2
+        && ["pre-commit", "pre-push"]
+            .iter()
+            .all(|stage| receipt.hooks.contains_key(*stage))
 }
 
 fn valid_receipt(receipt: &Receipt) -> bool {

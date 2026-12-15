@@ -264,6 +264,13 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
             ))
         }
     };
+    // The shared AGENTS.md entry Codex reads must not be hidden by an override,
+    // the same check doctor makes.
+    project::reject_shadowed_codex_guidance(root, &receipt)?;
+    dependencies.push(depend(
+        &root.join("AGENTS.override.md"),
+        &Snapshot::read(&root.join("AGENTS.override.md"))?,
+    ));
     let mut verified = Vec::new();
     for (relative, digest) in &receipt.skills {
         let path = root.join(relative);
