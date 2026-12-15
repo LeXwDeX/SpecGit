@@ -1696,7 +1696,7 @@ fn a_chmod_between_planning_and_writing_is_a_concurrent_edit() {
         )
         .unwrap();
         let ready = f.root.parent().unwrap().join("regrant-planned");
-        let child = f
+        let mut child = f
             .feature_command(&SETUP_GUARD)
             .env("SPECGIT_FIXTURE_SETUP_PLAN_READY", &ready)
             .stdout(Stdio::piped())
@@ -1706,6 +1706,11 @@ fn a_chmod_between_planning_and_writing_is_a_concurrent_edit() {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !ready.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
+        }
+        if !ready.exists() {
+            // Do not leave the setup running to write once the lock is released.
+            let _ = child.kill();
+            let _ = child.wait();
         }
         assert!(ready.exists(), "setup did not finish planning");
         let hook = f.root.join(".git/hooks/pre-push");

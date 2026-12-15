@@ -1655,12 +1655,13 @@ execute bit) is repaired by restoring the recorded mode, for example `chmod u+x`
 when only the owner's execute bit was removed.
 A record that itself lacks the owner's execute bit (left by an earlier version)
 differs from the file after `chmod u+x` alone and ends in `ownership_conflict`:
-with the file at its recorded mode (undo an earlier `chmod u+x` with
-`chmod u-x`), run `setup --hook-purpose guard` in the worktree that owns the
-guard (once the guard is in shared custody, in any worktree that uses it). Setup adds the owner's execute bit (a hook without any execute bit becomes
-`0755`; `0654`, `0645` and `0655` become `0754`, `0745` and `0755`) and, in the
-same transaction, records the new mode and moves the setup guard receipt to a
-new generation derived from the previous one and the mode change, so the
+with the file back at its recorded mode (for example undo an earlier
+`chmod u+x` with `chmod u-x`), run `setup --hook-purpose guard` in the
+worktree that owns the guard (once the guard is in shared custody, in any
+worktree that uses it). Setup adds the owner's execute bit (a hook without any
+execute bit becomes `0755`; `0654`, `0645` and `0655` become `0754`, `0745` and
+`0755`) and, in the same transaction, records the new mode and moves the setup
+guard receipt to a new generation derived from the previous one and the mode change, so the
 ownership proof follows the new record. This holds with or without linked
 worktrees and for guards retained in shared custody, and a repeated setup writes
 nothing. Setup never relaxes the proof: any difference between the record and the
