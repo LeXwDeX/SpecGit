@@ -52,7 +52,7 @@ fn installation_generation() -> Result<String, Diagnostic> {
     Ok(nonce.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn read(root: &Path, private: &Path) -> Result<(Snapshot, ProjectReceipt), Diagnostic> {
+pub(super) fn read(root: &Path, private: &Path) -> Result<(Snapshot, ProjectReceipt), Diagnostic> {
     let snapshot = Snapshot::read(&private.join("ownership.json"))?;
     let receipt = if let Some(bytes) = &snapshot.bytes {
         let mut r = crate::project_receipt::decode(bytes)?;
@@ -488,7 +488,7 @@ fn claude_instructions_evidence(previous: &ProjectReceipt, entry: Option<ClaudeE
     json!({"entry": entry.map(ClaudeEntry::file), "status": status})
 }
 
-fn purposes_for(previous: &ProjectReceipt, host: &str) -> (BTreeSet<HookPurpose>, bool) {
+pub(super) fn purposes_for(previous: &ProjectReceipt, host: &str) -> (BTreeSet<HookPurpose>, bool) {
     if previous.version >= 4 {
         (
             previous.purposes.get(host).cloned().unwrap_or_default(),

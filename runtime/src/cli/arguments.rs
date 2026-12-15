@@ -74,9 +74,10 @@ pub(super) enum Commands {
         rollback: Option<String>,
     },
     /// Discover integration capabilities, or install shared project guidance and preserve recorded integrations.
+    #[command(group(clap::ArgGroup::new("expect_target").args(["claim_root", "forget_missing"])))]
     Setup {
         /// List offline installation capabilities without reading a project, probing hosts or writing files.
-        #[arg(long, conflicts_with_all = ["agent", "opencode_claude_hooks", "hook_purpose", "remove_hook_purpose", "opencode_async_rewake", "uninstall", "dry_run", "rollback", "readonly_permissions", "remove_readonly_permissions", "claim_root", "expect"])]
+        #[arg(long, conflicts_with_all = ["agent", "opencode_claude_hooks", "hook_purpose", "remove_hook_purpose", "opencode_async_rewake", "uninstall", "dry_run", "rollback", "readonly_permissions", "remove_readonly_permissions", "claim_root", "forget_missing", "expect"])]
         catalog: bool,
         /// Project is the only supported scope, permanently; the shared CLI is installed separately.
         #[arg(long, value_enum, default_value = "project")]
@@ -111,8 +112,11 @@ pub(super) enum Commands {
         /// Claim a project integration whose receipt records another root, such as a verified copy of the repository. Preview with --dry-run, apply with --expect <preview_sha256>, undo with --rollback <transaction>; default init, setup and doctor still refuse.
         #[arg(long, conflicts_with_all = ["agent", "opencode_claude_hooks", "hook_purpose", "remove_hook_purpose", "opencode_async_rewake", "uninstall", "readonly_permissions", "remove_readonly_permissions"])]
         claim_root: bool,
-        /// The reviewed preview_sha256 that authorizes writing a root claim.
-        #[arg(long, requires = "claim_root", conflicts_with_all = ["dry_run", "rollback"])]
+        /// Abandon receipt records whose managed assets are provably gone: a host's hook and permission registration, the Git guard receipt, and Claude's CLAUDE.md block. The receipt must record this root; anything edited, partly present or unreadable refuses with zero writes. Preview with --dry-run, apply with --expect <preview_sha256>, undo with `setup --rollback <transaction>`; default init, setup and doctor still refuse.
+        #[arg(long, conflicts_with_all = ["agent", "opencode_claude_hooks", "hook_purpose", "remove_hook_purpose", "opencode_async_rewake", "uninstall", "readonly_permissions", "remove_readonly_permissions", "rollback", "claim_root"])]
+        forget_missing: bool,
+        /// The reviewed preview_sha256 that authorizes writing a root claim or forgetting missing records.
+        #[arg(long, requires = "expect_target", conflicts_with_all = ["dry_run", "rollback"])]
         expect: Option<String>,
     },
     /// Native host adapter: event JSON framing, not the ordinary --json report protocol.

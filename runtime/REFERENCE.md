@@ -147,7 +147,7 @@ is not folded and the path is rejected as `unsafe_path`.
 
 | Command | Purpose and options |
 | --- | --- |
-| `setup` | Inspect the offline capability catalog or install/update project agent assets. SpecGit 2.4 is permanently project-only: `--scope project` is the default and the only scope value; global/host-integration setup is removed. `--catalog` returns the versioned installation capability catalog without project reads or writes. On a new installation, omitting the repeatable compatibility selector `--agent generic|claude|codex|opencode` selects the shared Skill/entry without new hooks; naming a new host selects its guidance and Skill only. Claude's guidance entry is chosen from the project, never by an option: an existing root `CLAUDE.md` carries the managed block, otherwise Claude shares the managed `AGENTS.md` block (created when missing) and no `CLAUDE.md` is created (see [Claude guidance entry](#claude-guidance-entry)). Hooks require explicit `--hook-purpose guard|context`; an existing installation retains recorded choices when purposes are omitted. `--remove-hook-purpose guard|context` removes a purpose from the hosts named by `--agent`, or all recorded hosts if `--agent` is omitted; it cannot select a host not already recorded. `--readonly-permissions` installs the managed read-only command allowlist for explicitly named supported hosts; `--remove-readonly-permissions` removes it from explicitly named recorded hosts. Both require an explicit `--agent`, are mutually exclusive, and conflict with `--catalog`, `--uninstall` and `--rollback`. Only Claude Code is supported; OpenCode, Codex and generic are reported as declined and fall back to per-invocation approval. The allowlist reduces prompts; it is not a sandbox or an authorization boundary. `--opencode-claude-hooks` is an explicit custom-host opt-in that requires `--agent opencode`. The retired global selectors `--root`, `--provider`, `--api-host`, the legacy `--register-claude|--register-codex|--register-opencode` forms and the per-host `--claude-settings`, `--codex-root`, `--opencode-root` paths are rejected input. `--dry-run` previews install/update, purpose removal or `--uninstall` without writes or a lock. Uninstall omits `--agent` and removes exactly this worktree's recorded project assets. `--rollback <transaction>` restores owned local assets from the project journal and conflicts with dry-run/uninstall. `--claim-root` is the only way to take over a receipt recorded for another root; see [receipt root claim](#receipt-root-claim). Written registration is not verified host import or event delivery; Codex trust review remains a user action. |
+| `setup` | Inspect the offline capability catalog or install/update project agent assets. SpecGit 2.4 is permanently project-only: `--scope project` is the default and the only scope value; global/host-integration setup is removed. `--catalog` returns the versioned installation capability catalog without project reads or writes. On a new installation, omitting the repeatable compatibility selector `--agent generic|claude|codex|opencode` selects the shared Skill/entry without new hooks; naming a new host selects its guidance and Skill only. Claude's guidance entry is chosen from the project, never by an option: an existing root `CLAUDE.md` carries the managed block, otherwise Claude shares the managed `AGENTS.md` block (created when missing) and no `CLAUDE.md` is created (see [Claude guidance entry](#claude-guidance-entry)). Hooks require explicit `--hook-purpose guard|context`; an existing installation retains recorded choices when purposes are omitted. `--remove-hook-purpose guard|context` removes a purpose from the hosts named by `--agent`, or all recorded hosts if `--agent` is omitted; it cannot select a host not already recorded. `--readonly-permissions` installs the managed read-only command allowlist for explicitly named supported hosts; `--remove-readonly-permissions` removes it from explicitly named recorded hosts. Both require an explicit `--agent`, are mutually exclusive, and conflict with `--catalog`, `--uninstall` and `--rollback`. Only Claude Code is supported; OpenCode, Codex and generic are reported as declined and fall back to per-invocation approval. The allowlist reduces prompts; it is not a sandbox or an authorization boundary. `--opencode-claude-hooks` is an explicit custom-host opt-in that requires `--agent opencode`. The retired global selectors `--root`, `--provider`, `--api-host`, the legacy `--register-claude|--register-codex|--register-opencode` forms and the per-host `--claude-settings`, `--codex-root`, `--opencode-root` paths are rejected input. `--dry-run` previews install/update, purpose removal or `--uninstall` without writes or a lock. Uninstall omits `--agent` and removes exactly this worktree's recorded project assets. `--rollback <transaction>` restores owned local assets from the project journal and conflicts with dry-run/uninstall. `--claim-root` is the only way to take over a receipt recorded for another root; see [receipt root claim](#receipt-root-claim). `--forget-missing` is the only way to abandon receipt records whose managed hooks, Git guard or `CLAUDE.md` block are provably gone; see [forget missing](#forget-missing). Written registration is not verified host import or event delivery; Codex trust review remains a user action. |
 | `init` | Inspect native capabilities and write the local declaration/guidance. Select `--remote`, `--provider`, `--api-host`, `--target`, `--language`, `--config-file`, `--mirror-claude`; the last selects the Claude host and follows the same [Claude guidance entry](#claude-guidance-entry) rule as setup, so it writes the Claude block only into an existing `CLAUDE.md` and never creates that file. `--check` (alias of `--inspect`) is read-only; `--dry-run` also previews asset paths. `--native-auto-merge true\|false` records an explicit preference; `--manual-observe` selects the manual fallback. `--rollback <transaction>` restores a local transaction. Init installs no hooks: the native Git guard is optional and is added only by an explicit `setup --hook-purpose guard` (or `guard --install`), and `--dry-run` lists no hook paths. A recorded installation keeps its purposes, including a guard added or removed through `setup`. |
 | `issue` | Adopt positive Issue IDs or create specifications from `type[(scope)][!]: summary` titles. Repeat `--body-file` in new-title order; optional `--tags` and `--branch`. `--inspect` or `--dry-run` reports preparation and duplicate candidates without local/native writes. A mutation without `--branch` on the delivery target branch is rejected with `invalid_input` and operation `issue_target_branch`; `--inspect` and `--dry-run` remain read-only there. After comparing different WHYs, repeat `--reviewed-candidates <review_digest>` for the exact reviewed candidate sets. `--create-labels` explicitly permits missing selected catalog labels to be created. A checkpoint recorded as delivered admits no new Issues on its branch; `--branch <name>` replaces it when it has no pending write. `--discard-uncertain` clears write-started intents only after complete native reads prove that no matching Issue candidate exists; it preserves the checkpoint and every native object. |
 | `pr` | Create/resume/discover a PR/MR or adopt `--request <id>` after real pushed changes. Optional `--title` (`type[(scope)][!]: summary`), `--body-file`, `--tags`; explicit `--ready` preserves deliberate associations. `--update-body` and `--update-references` support read-only previews; differing native bodies require platform editing because atomic conditional updates are unavailable. `--inspect` reads preparation; `--dry-run` previews a mutation. `--create-labels` permits missing catalog labels. A checkpoint on this branch that already records `delivered_request` accepts no request mutation: `--inspect` and `--dry-run` remain read-only, while other request mutations fail as `invalid_input` (operation `pr`) and preserve the checkpoint; switch to the updated target branch and start the next delivery with `specgit issue <spec> --branch <name>`. A successful create, adoption or `--ready` adds the guidance-only report `next_actions` kind `observe_request_lifecycle` (`request`, `command`, `remedy`), so the review-thread observation is the next step of every delivery; it grants no authorization. For a ready request `command` is the bounded `specgit watch --request <id> --session task-<id> --goal lifecycle --json`; for a draft it is `null`, because a bounded watch on a draft does not return when checks pass, and the `remedy` says to mark it ready with `specgit pr --ready` first and then spells out that watch command. `--status` reads native lifecycle facts and conflicts with mutation options; `--status --request <id>` permits an exact same-repository read from another checkout. When a verified read shows the current branch checkpoint's recorded request merged, `--status` records it as delivered in Git-private state and reports the `record_delivered_checkpoint` local effect. A failure while preparing the local record (Git, declaration or context) reports `delivered_checkpoint_prepare` and adds no write effect. A failed record attempt keeps the verified native request and Issue evidence but reports a non-success result, with `not_applied` or `unknown` effects and a `delivered_checkpoint` retry diagnostic; rerun `pr --status` after fixing the lock or permission problem. `--discard-uncertain` clears an uncertain request creation only when the native read proves no matching request exists; it preserves the checkpoint and native objects. |
@@ -1470,6 +1470,81 @@ cannot restore it because the restored receipt belongs to another root. Rollback
 is `rollback_conflict` with no write once any later transaction in the claimed
 root still proves ownership (committed, or rolled back while retaining entries);
 roll those back first, newest first.
+
+
+### Forget missing
+
+`init`, `setup` and `doctor` refuse to continue when the receipt records a host
+registration, a Git guard hook or a Claude `CLAUDE.md` block that has since
+disappeared (for example in a copied or re-cloned project where those files were
+cleaned by hand): the file might have held manual content, so nothing is
+re-installed or adopted silently. `--forget-missing` is a separate, explicit
+write that abandons only records that are provably gone:
+
+```text
+specgit setup --forget-missing --dry-run
+specgit setup --forget-missing --expect <preview_sha256>
+specgit setup --rollback <transaction>
+```
+
+It applies only when the receipt records this root (another root keeps the
+`ownership_conflict` and its `--claim-root` remedy; the two never combine).
+`--dry-run` plans without writes or locks and reports, per host and per unit, what
+would be forgotten and why (`forgotten`), what stays (`kept`), the receipt that
+would remain (`remaining`), the exact records to rewrite and a `preview_sha256`.
+`--forget-missing` alone is rejected; apply needs the reviewed digest and a stale
+digest is `concurrent_edit` with no write. `--expect` therefore needs
+`--claim-root` or `--forget-missing`, and `--expect` conflicts with `--dry-run`
+and `--rollback`; `--forget-missing` also conflicts with `--rollback`. The apply plan is recomputed under the native guard serialization
+and the asset-store lock, exactly as the claim does, and must produce the same
+digest.
+
+Only three kinds of record can be forgotten; everything else is refused as
+`ownership_conflict` with zero writes and every finding listed:
+
+1. A host registration (hooks and read-only permission rules of one host, one
+   unit): the settings file does not exist, or it is a JSON object in which no
+   hook callback of SpecGit (an object whose `command` contains `hook --event`,
+   or whose `args` hold both `hook` and `--event`) appears at any depth, and no
+   permission rule string that the receipt added (recorded rules minus the
+   `preexisting` ones) appears. Any residue, including an edited `timeout` or
+   `matcher`, a user hook added to the same group, or only some events or rules
+   removed, refuses, unless the registration is entirely intact (then it is kept).
+2. The Git guard receipt: `pre-commit` and `pre-push` are forgotten together
+   or not at all. The recorded paths must equal the effective hooks path, and each
+   hook file must be absent or hold neither the `specgit-v2:` marker nor a
+   `guard --stage` call. A hook with a marker removed but a guard call kept, or a
+   different `core.hooksPath`, refuses.
+3. The Claude `CLAUDE.md` registration, only when that file does not exist and the
+   receipt records the shared `AGENTS.md` block Claude then uses.
+
+Skills, generic and Codex guidance, and the whole receipt are never forgotten.
+A file that cannot be read, a symbolic link, a directory, non-JSON or non-UTF-8
+settings content are refused, never treated as missing. With nothing to forget
+the command is an input error. It needs a standalone checkout (Git directory
+inside the root, no linked worktree or shared guard custody, no pending
+transaction) and a receipt of version 2 or newer.
+
+The transaction rewrites only `agent-assets/ownership.json` and removes
+`setup-guard-hooks.json` when the guard is forgotten; no project file is
+written and manual content and user hooks stay byte for byte. Forgetting a host
+removes its `context` purpose and its registration (before version 4 its hooks
+also implied `guard`, which goes with them unless the Git guard is kept intact,
+so a kept guard is never retired later); forgetting the guard removes
+the `guard` purpose from every host, so a later `init`, `setup` or `doctor` does
+not install it again. The remaining receipt is the one
+`--remove-hook-purpose guard|context` leaves for intact entries (version 4, or 5
+while read-only permissions remain; a receipt of version 2 or 3 without an
+installation identity gets one derived from the record it replaces) and must be a valid project
+receipt. After the writes, under the same locks, the health planners `doctor`
+runs are applied; an error rolls the transaction back and fails with
+`ownership_conflict`.
+
+Forgetting records that no hook or guard is installed. Managed content that
+returns later, for example by switching branches, becomes an orphan without a
+receipt, which `doctor` reports and never adopts. The previous records stay in
+the transaction. Undo it with the generic `setup --rollback <transaction>`; it is
+`rollback_conflict` with no write once a later transaction still proves ownership.
 
 ### Whole-project removal
 

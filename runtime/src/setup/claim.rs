@@ -27,17 +27,17 @@ const BACKUP_FILE_LIMIT: u64 = 48 * 1_048_576;
 const SCAN_ENTRY_LIMIT: usize = 5_000;
 const SCAN_DEPTH_LIMIT: usize = 8;
 
-struct Plan {
-    changes: Vec<Change>,
+pub(super) struct Plan {
+    pub(super) changes: Vec<Change>,
     /// Assets the claim inspected to authorize itself and does not rewrite; each
     /// is rechecked against its inspected snapshot before every write.
-    dependencies: Vec<Change>,
-    evidence: Value,
-    store_path: PathBuf,
-    state_root: PathBuf,
+    pub(super) dependencies: Vec<Change>,
+    pub(super) evidence: Value,
+    pub(super) store_path: PathBuf,
+    pub(super) state_root: PathBuf,
 }
 
-fn refuse(message: &str) -> Diagnostic {
+pub(super) fn refuse(message: &str) -> Diagnostic {
     Diagnostic::new(
         Code::OwnershipConflict,
         "setup",
@@ -47,7 +47,7 @@ fn refuse(message: &str) -> Diagnostic {
 }
 
 /// A read dependency on the exact bytes and permissions that were inspected.
-fn depend(path: &Path, snapshot: &Snapshot) -> Change {
+pub(super) fn depend(path: &Path, snapshot: &Snapshot) -> Change {
     Change {
         path: path.to_owned(),
         before: snapshot.clone(),
@@ -56,7 +56,7 @@ fn depend(path: &Path, snapshot: &Snapshot) -> Change {
     }
 }
 
-fn describe(change: &Change) -> Value {
+pub(super) fn describe(change: &Change) -> Value {
     json!({
         "path": change.path,
         "before_sha256": change.before.digest(),
@@ -68,12 +68,23 @@ fn describe(change: &Change) -> Value {
 /// store, the earlier setup store and the legacy guard store, whose journals
 /// live in `transactions/transactions`. A shared custody namespace is outside
 /// the claim.
-fn proof_stores(state_root: &Path) -> Vec<PathBuf> {
+pub(super) fn proof_stores(state_root: &Path) -> Vec<PathBuf> {
     vec![
         state_root.join("assets"),
         state_root.join("agent-assets"),
         state_root.join("transactions"),
     ]
+}
+
+/// An unfinished transaction in any proof store blocks a write that rewrites
+/// records those transactions may still own.
+pub(super) fn require_settled(state_root: &Path, message: &str) -> Result<(), Diagnostic> {
+    for store in proof_stores(state_root) {
+        if !AssetStore::pending_at(&store)?.is_empty() {
+            return Err(refuse(message));
+        }
+    }
+    Ok(())
 }
 
 /// A complete backup `specgit migrate` saved before it retired v1 assets,
@@ -293,13 +304,10 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
             "Shared Git guard custody exists for this repository; claim is limited to a standalone checkout.",
         ));
     }
-    for store in proof_stores(&state_root) {
-        if !AssetStore::pending_at(&store)?.is_empty() {
-            return Err(refuse(
-                "An interrupted transaction requires recovery before the receipt root can be claimed.",
-            ));
-        }
-    }
+    require_settled(
+        &state_root,
+        "An interrupted transaction requires recovery before the receipt root can be claimed.",
+    )?;
 
     // Re-anchor the receipt and prove the result is still a valid receipt.
     let mut receipt = decode(bytes)?;
@@ -495,13 +503,17 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
     })
 }
 
-fn digest(evidence: &Value) -> Result<String, Diagnostic> {
+pub(super) fn digest(evidence: &Value) -> Result<String, Diagnostic> {
     Ok(assets::hash(&serde_json::to_vec(evidence).map_err(
         |_| Diagnostic::input("The claim preview cannot be represented."),
     )?))
 }
 
-async fn git_path(process: &Process, cwd: &Path, args: &[&str]) -> Result<PathBuf, Diagnostic> {
+pub(super) async fn git_path(
+    process: &Process,
+    cwd: &Path,
+    args: &[&str],
+) -> Result<PathBuf, Diagnostic> {
     let bytes = crate::project::git(process, cwd, args).await?;
     let text =
         std::str::from_utf8(&bytes).map_err(|_| Diagnostic::input("Git path is not UTF-8."))?;
@@ -510,7 +522,7 @@ async fn git_path(process: &Process, cwd: &Path, args: &[&str]) -> Result<PathBu
     Ok(path)
 }
 
-fn transaction_id(id: &str) -> Result<(), Diagnostic> {
+pub(super) fn transaction_id(id: &str) -> Result<(), Diagnostic> {
     if !id.starts_with("tx-") || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
         return Err(Diagnostic::input("Use an exact reported transaction id."));
     }
@@ -535,22 +547,39 @@ pub async fn run(options: ClaimOptions, process: Process, cwd: &Path) -> Report 
     }
 }
 
+/// What a locked, previewed write says when its plan went stale or doctor
+/// rejects the state it produced.
+pub(super) struct Wording {
+    /// The state is described in the message, for example "the claimed state".
+    pub(super) rejected: &'static str,
+    pub(super) rejected_remedy: &'static str,
+    pub(super) stale_remedy: &'static str,
+}
+
+const CLAIM_WORDING: Wording = Wording {
+    rejected: "The claim was rolled back because doctor would reject the claimed state",
+    rejected_remedy: "The claim was rolled back and the receipt is unchanged. Resolve the finding named above (`specgit doctor` reports it), then preview the claim again.",
+    stale_remedy: "Run specgit setup --claim-root --dry-run again and review its exact preview_sha256.",
+};
+
 /// The health planners `doctor` runs for the project integration, the init
 /// guidance and the Git guard, called on the current disk state. Planning reads
-/// only, so it is safe under the claim's locks. An error is a state doctor
-/// rejects; a plan that merely proposes a repair is not one, as the claim does
+/// only, so it is safe under the locks of a write. An error is a state doctor
+/// rejects; a plan that merely proposes a repair is not one, as the write does
 /// not promise a project that needs no repair. A missing or invalid
-/// declaration is a separate doctor finding unrelated to the receipt root.
-async fn doctor_findings(process: &Process, root: &Path, git_dir: &Path) -> Result<(), Diagnostic> {
+/// declaration is a separate doctor finding unrelated to the receipt.
+async fn doctor_findings(
+    process: &Process,
+    root: &Path,
+    git_dir: &Path,
+    wording: &Wording,
+) -> Result<(), Diagnostic> {
     let finding = |check: &str, d: Diagnostic| {
         Diagnostic::new(
             Code::OwnershipConflict,
             "setup",
-            &format!(
-                "The claim was rolled back because doctor would reject the claimed state ({check} check): {}",
-                d.message
-            ),
-            "The claim was rolled back and the receipt is unchanged. Resolve the finding named above (`specgit doctor` reports it), then preview the claim again.",
+            &format!("{} ({check} check): {}", wording.rejected, d.message),
+            wording.rejected_remedy,
         )
     };
     let private = git_dir.join("specgit-v2");
@@ -578,6 +607,74 @@ async fn doctor_findings(process: &Process, root: &Path, git_dir: &Path) -> Resu
     Ok(())
 }
 
+/// The checkout this write may operate on: a standalone repository whose Git
+/// directory lies inside it. A linked worktree shares custody with other
+/// checkouts, and a Git directory outside the checkout cannot be re-anchored by
+/// path prefix. Returns the top level and the absolute Git directory.
+pub(super) async fn standalone_checkout(
+    process: &Process,
+    cwd: &Path,
+    refusal: &str,
+) -> Result<(PathBuf, PathBuf), Diagnostic> {
+    let root = git_path(process, cwd, &["rev-parse", "--show-toplevel"]).await?;
+    let git_dir = git_path(process, cwd, &["rev-parse", "--absolute-git-dir"]).await?;
+    let common = git_path(
+        process,
+        cwd,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .await?;
+    if !git_dir.starts_with(&root) || !crate::project::same_root(&common, &git_dir)? {
+        return Err(refuse(refusal));
+    }
+    Ok((root, git_dir))
+}
+
+/// Apply a previewed plan: native guard serialization precedes the asset store,
+/// as for every other write, and everything is re-planned under both locks.
+/// The re-plan must reproduce the reviewed preview; the assets that authorized
+/// it are read dependencies that fail the write when they change before any
+/// record is rewritten. Doctor is the final authority: a state it would reject
+/// is rolled back so the records stay as found.
+pub(super) async fn apply_locked(
+    process: &Process,
+    root: &Path,
+    git_dir: &Path,
+    (store_path, state_root): (&Path, &Path),
+    preview: &str,
+    wording: &Wording,
+    replan: impl FnOnce(&Path) -> Result<Plan, Diagnostic>,
+) -> Result<assets::Applied, Diagnostic> {
+    let serialization = crate::config::worktree::lock_native_guard(process, root).await?;
+    let allowed = state_root.to_owned();
+    let store = AssetStore::lock(
+        store_path,
+        std::slice::from_ref(&allowed),
+        Duration::from_secs(2),
+    )?;
+    let hook_root_locked = crate::config::worktree::hooks(process, root).await?;
+    let locked = replan(&hook_root_locked)?;
+    if digest(&locked.evidence)? != preview {
+        return Err(Diagnostic::new(
+            Code::ConcurrentEdit,
+            "setup",
+            "The recorded state changed while acquiring the lock.",
+            wording.stale_remedy,
+        ));
+    }
+    let dependencies = locked.dependencies;
+    crate::setup::project::verify_dependencies(&dependencies)?;
+    let applied = store.apply_recording_checked(locked.changes, &[], |_| {
+        crate::setup::project::verify_dependencies(&dependencies)
+    })?;
+    if let Err(finding) = doctor_findings(process, root, git_dir, wording).await {
+        store.rollback(&applied.transaction)?;
+        return Err(finding);
+    }
+    drop(serialization);
+    Ok(applied)
+}
+
 async fn execute(
     options: &ClaimOptions,
     process: &Process,
@@ -594,21 +691,12 @@ async fn execute(
             "--dry-run only previews; apply with --expect <preview_sha256> without --dry-run.",
         ));
     }
-    let root = git_path(process, cwd, &["rev-parse", "--show-toplevel"]).await?;
-    let git_dir = git_path(process, cwd, &["rev-parse", "--absolute-git-dir"]).await?;
-    let common = git_path(
+    let (root, git_dir) = standalone_checkout(
         process,
         cwd,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        "Claiming a receipt root requires a standalone checkout whose Git directory is inside it.",
     )
     .await?;
-    // A linked worktree shares custody with other checkouts, and a Git
-    // directory outside the checkout cannot be re-anchored by path prefix.
-    if !git_dir.starts_with(&root) || !crate::project::same_root(&common, &git_dir)? {
-        return Err(refuse(
-            "Claiming a receipt root requires a standalone checkout whose Git directory is inside it.",
-        ));
-    }
     let state_root = git_dir.join("specgit-v2");
     let store_path = state_root.join("assets");
 
@@ -693,43 +781,20 @@ async fn execute(
             Code::ConcurrentEdit,
             "setup",
             "The preview digest no longer matches the recorded state.",
-            "Run specgit setup --claim-root --dry-run again and review its exact preview_sha256.",
+            CLAIM_WORDING.stale_remedy,
         ));
     }
 
-    // Native guard serialization precedes the asset store, as for every other
-    // write. Everything is re-planned under both locks.
-    let serialization = crate::config::worktree::lock_native_guard(process, &root).await?;
-    let store = AssetStore::lock(
-        &first_store_path,
-        std::slice::from_ref(&first_state_root),
-        Duration::from_secs(2),
-    )?;
-    let hook_root_locked = crate::config::worktree::hooks(process, &root).await?;
-    let locked = plan(&root, &git_dir, &hook_root_locked)?;
-    if digest(&locked.evidence)? != preview {
-        return Err(Diagnostic::new(
-            Code::ConcurrentEdit,
-            "setup",
-            "The recorded state changed while acquiring the lock.",
-            "Run specgit setup --claim-root --dry-run again and review its exact preview_sha256.",
-        ));
-    }
-    // The assets that authorized the claim are read dependencies: an edit made
-    // after planning, before any record is rewritten, fails the whole claim.
-    let dependencies = locked.dependencies;
-    crate::setup::project::verify_dependencies(&dependencies)?;
-    let applied = store.apply_recording_checked(locked.changes, &[], |_| {
-        crate::setup::project::verify_dependencies(&dependencies)
-    })?;
-    // Backstop: the checks above mirror what doctor demands, but doctor is the
-    // authority. Run its planners on the claimed state, still under both locks;
-    // a state doctor would reject is rolled back so the receipt stays as found.
-    if let Err(finding) = doctor_findings(process, &root, &git_dir).await {
-        store.rollback(&applied.transaction)?;
-        return Err(finding);
-    }
-    drop(serialization);
+    let applied = apply_locked(
+        process,
+        &root,
+        &git_dir,
+        (&first_store_path, &first_state_root),
+        &preview,
+        &CLAIM_WORDING,
+        |hook_root| plan(&root, &git_dir, hook_root),
+    )
+    .await?;
     evidence["written"] = json!(true);
     evidence["transaction"] = json!(applied);
     evidence["rollback"] = json!(format!(
