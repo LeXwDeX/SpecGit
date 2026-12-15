@@ -1102,14 +1102,23 @@ fn an_older_receipt_whose_kept_host_lacks_session_context_is_refused_in_the_prev
         let diagnostic = &preview["diagnostics"][0];
         let message = diagnostic["message"].as_str().unwrap();
         assert!(
-            message.contains("codex"),
+            message.contains("codex: the hooks in"),
             "{name}: names the host: {message}"
         );
         assert!(
-            message.contains(&format!("kept purposes: {purpose}")),
+            !message.contains("claude: the hooks in"),
+            "{name}: names only the kept host: {message}"
+        );
+        assert!(
+            message.contains(&format!("(kept purposes: {purpose})")),
             "{name}: names the purposes: {message}"
         );
-        assert!(message.contains("context"), "{name}: {message}");
+        assert!(
+            message.contains(
+                "Validation: The project receipt lacks required selected-agent ownership."
+            ),
+            "{name}: keeps the validator's cause: {message}"
+        );
         assert!(
             diagnostic["remedy"]
                 .as_str()
