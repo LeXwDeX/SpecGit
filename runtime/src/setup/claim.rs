@@ -8,6 +8,7 @@
 use super::*;
 use crate::project_receipt::{ProjectReceipt, decode};
 use std::collections::BTreeSet;
+use std::io::Read;
 
 #[derive(Clone, Debug, Default)]
 pub struct ClaimOptions {
@@ -21,6 +22,8 @@ pub struct ClaimOptions {
 
 /// Records are small JSON documents; larger files are not inspected as state.
 const SCAN_FILE_LIMIT: u64 = 1_048_576;
+/// A migration backup holds up to 32 MiB of retired v1 assets, base64 encoded.
+const BACKUP_FILE_LIMIT: u64 = 48 * 1_048_576;
 const SCAN_ENTRY_LIMIT: usize = 5_000;
 const SCAN_DEPTH_LIMIT: usize = 8;
 
@@ -73,6 +76,36 @@ fn proof_stores(state_root: &Path) -> Vec<PathBuf> {
     ]
 }
 
+/// A complete backup `specgit migrate` saved before it retired v1 assets,
+/// `migration/<preview_sha256>.json`. It records the root it ran in, is kept for
+/// manual recovery only, and neither proves ownership nor authorizes a write.
+/// The claim keeps it byte for byte only when its name is the digest it records
+/// and its root is the recorded or the current root.
+fn is_migration_backup(bytes: &[u8], name_digest: &str, recorded: &Path, current: &Path) -> bool {
+    let Ok(Value::Object(backup)) = crate::input::json(bytes, BACKUP_FILE_LIMIT as usize, 8) else {
+        return false;
+    };
+    backup.get("version") == Some(&json!(2))
+        && backup.get("preview_sha256").and_then(Value::as_str) == Some(name_digest)
+        && backup
+            .get("root")
+            .and_then(Value::as_str)
+            .is_some_and(|root| Path::new(root) == recorded || Path::new(root) == current)
+        && backup.get("entries").is_some_and(Value::is_array)
+}
+
+/// The digest a file directly inside `migration/` is named after, when its name
+/// has the shape of a migration backup.
+fn backup_name_digest<'a>(path: &'a Path, directory: &Path) -> Option<&'a str> {
+    let digest = path.file_name()?.to_str()?.strip_suffix(".json")?;
+    (path.parent() == Some(directory)
+        && digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+    .then_some(digest)
+}
+
 /// A path as it appears verbatim and inside a JSON string.
 fn path_needles(path: &Path) -> [Vec<u8>; 2] {
     let raw = path.to_string_lossy().into_owned();
@@ -98,12 +131,14 @@ fn ends_path(next: Option<u8>) -> bool {
 /// re-anchored explicitly and their backups preserve earlier bytes on purpose.
 /// An occurrence that is the start of the current root (a copy named after the
 /// original, such as `proj` and `proj-copy`) names the current root instead.
+/// Migration backups that still name the recorded root are recognized, kept
+/// unchanged and returned with the snapshot that was inspected.
 fn scan_for_recorded_root(
     state_root: &Path,
     recorded: &Path,
     current: &Path,
     handled: &BTreeSet<PathBuf>,
-) -> Result<(), Diagnostic> {
+) -> Result<Vec<(PathBuf, Snapshot)>, Diagnostic> {
     let needles = path_needles(recorded);
     let current_needles = path_needles(current);
     let names_recorded = |bytes: &[u8]| {
@@ -123,6 +158,8 @@ fn scan_for_recorded_root(
         .into_iter()
         .map(|store| store.join("transactions"))
         .collect();
+    let backups = state_root.join("migration");
+    let mut retained = Vec::new();
     let mut pending = vec![(state_root.to_owned(), 0usize)];
     let mut seen = 0usize;
     while let Some((directory, depth)) = pending.pop() {
@@ -163,22 +200,66 @@ fn scan_for_recorded_root(
             {
                 continue;
             }
-            if metadata.len() > SCAN_FILE_LIMIT {
+            let backup = backup_name_digest(&path, &backups);
+            let limit = if backup.is_some() {
+                BACKUP_FILE_LIMIT
+            } else {
+                SCAN_FILE_LIMIT
+            };
+            if metadata.len() > limit {
                 return Err(refuse(
                     "A SpecGit state file is larger than the claim can verify.",
                 ));
             }
-            let bytes =
-                std::fs::read(&path).map_err(|_| refuse("A SpecGit state file cannot be read."))?;
-            if names_recorded(&bytes) {
-                return Err(refuse(&format!(
-                    "An unrecognized SpecGit state file still names the recorded root: {}.",
-                    path.display()
-                )));
+            let snapshot = if backup.is_some() {
+                let snapshot = Snapshot::read(&path)
+                    .map_err(|_| refuse("A SpecGit state file cannot be read."))?;
+                // A file listed a moment ago that is now absent is unreadable
+                // state, as for every other file, not an empty backup.
+                if snapshot.bytes.is_none() {
+                    return Err(refuse("A SpecGit state file cannot be read."));
+                }
+                Some(snapshot)
+            } else {
+                None
+            };
+            let owned;
+            let bytes: &[u8] = match &snapshot {
+                Some(snapshot) => snapshot.bytes.as_deref().unwrap_or_default(),
+                None => {
+                    // Bounded like the size check above: a file that grew after
+                    // its metadata was read is refused, not read without limit.
+                    let mut read = Vec::new();
+                    std::fs::File::open(&path)
+                        .and_then(|file| file.take(limit + 1).read_to_end(&mut read))
+                        .map_err(|_| refuse("A SpecGit state file cannot be read."))?;
+                    if read.len() as u64 > limit {
+                        return Err(refuse(
+                            "A SpecGit state file is larger than the claim can verify.",
+                        ));
+                    }
+                    owned = read;
+                    &owned
+                }
+            };
+            if !names_recorded(bytes) {
+                continue;
+            }
+            let recognized =
+                backup.is_some_and(|digest| is_migration_backup(bytes, digest, recorded, current));
+            match snapshot {
+                Some(snapshot) if recognized => retained.push((path, snapshot)),
+                _ => {
+                    return Err(refuse(&format!(
+                        "An unrecognized SpecGit state file still names the recorded root: {}.",
+                        path.display()
+                    )));
+                }
             }
         }
     }
-    Ok(())
+    retained.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(retained)
 }
 
 /// Read-only: decide whether the receipt can be claimed and compute the exact
@@ -371,7 +452,28 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
         ));
     }
     let handled: BTreeSet<PathBuf> = changes.iter().map(|change| change.path.clone()).collect();
-    scan_for_recorded_root(&state_root, &recorded, root, &handled)?;
+    let backups = scan_for_recorded_root(&state_root, &recorded, root, &handled)?;
+    // A retained backup is evidence of a precondition, not a record to rewrite:
+    // its exact bytes join the preview digest and the pre-write recheck.
+    let retained: Vec<Value> = backups
+        .iter()
+        .map(|(path, snapshot)| {
+            json!({
+                "path": path,
+                "sha256": snapshot.digest(),
+                "note": "Kept byte for byte. It still records the previous root and serves manual recovery only; it is not ownership proof and authorizes no write.",
+            })
+        })
+        .collect();
+    // Each inspected snapshot moves into its dependency as `before`; `after`
+    // repeats its bytes, as every unchanged read dependency does, so a backup
+    // of tens of MiB is held twice while the plan lives.
+    dependencies.extend(backups.into_iter().map(|(path, snapshot)| Change {
+        path,
+        after: snapshot.bytes.clone(),
+        permissions: snapshot.permissions.clone(),
+        before: snapshot,
+    }));
 
     let evidence = json!({
         "scope": "project",
@@ -380,6 +482,7 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
         "current_root": root,
         "verified": verified,
         "records": changes.iter().map(describe).collect::<Vec<_>>(),
+        "retained_migration_backups": retained,
         "written": false,
     });
     Ok(Plan {
@@ -564,9 +667,16 @@ async fn execute(
     // Git resolves the hooks path from configuration that the copy carried
     // over; an absolute path may still point into the recorded root.
     let hook_root = crate::config::worktree::hooks(process, &root).await?;
-    let first = plan(&root, &git_dir, &hook_root)?;
-    let preview = digest(&first.evidence)?;
-    let mut evidence = first.evidence.clone();
+    // Only the evidence and store locations of the unlocked plan are kept; its
+    // inspected snapshots are released before the locked re-plan reads them again.
+    let Plan {
+        evidence: first_evidence,
+        store_path: first_store_path,
+        state_root: first_state_root,
+        ..
+    } = plan(&root, &git_dir, &hook_root)?;
+    let preview = digest(&first_evidence)?;
+    let mut evidence = first_evidence;
     evidence["preview_sha256"] = json!(preview);
     if options.dry_run {
         evidence["apply"] = json!(format!("specgit setup --claim-root --expect {preview}"));
@@ -590,8 +700,8 @@ async fn execute(
     // write. Everything is re-planned under both locks.
     let serialization = crate::config::worktree::lock_native_guard(process, &root).await?;
     let store = AssetStore::lock(
-        &first.store_path,
-        std::slice::from_ref(&first.state_root),
+        &first_store_path,
+        std::slice::from_ref(&first_state_root),
         Duration::from_secs(2),
     )?;
     let hook_root_locked = crate::config::worktree::hooks(process, &root).await?;
