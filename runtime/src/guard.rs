@@ -2265,7 +2265,21 @@ async fn setup_plan_inner(
                     .as_ref()
                     .is_none_or(|p| p.mode() & 0o100 == 0)
                 {
-                    return Err(rejected("The borrowed guard is not executable."));
+                    let path = hooks.join(stage);
+                    let reason = if executable_only_by_others(&current) {
+                        "only its group or other users may execute it, but Git runs hooks as the file owner and will skip it"
+                    } else {
+                        "its owner cannot execute it, so Git will skip it"
+                    };
+                    return Err(Diagnostic::new(
+                        Code::EvidenceRejected,
+                        "git_guard",
+                        &format!(
+                            "The borrowed guard is not executable. The Git {stage} hook {}: {reason}.",
+                            path.display()
+                        ),
+                        "Nothing was changed. Restore the owner's execute permission (for example `chmod u+x` on that file) in the guard owner's hooks, then run setup again.",
+                    ));
                 }
             }
             dependencies.push(Change {
