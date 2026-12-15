@@ -1379,8 +1379,9 @@ specgit setup --claim-root --rollback <transaction>
 
 `--dry-run` plans and reports without writes or locks; its evidence carries
 `recorded_root`, `current_root`, the verified assets, the exact records to
-rewrite, any `permission_changes` and a `preview_sha256`. `--claim-root` alone is rejected: apply needs
-the reviewed digest, and a stale digest is `concurrent_edit` with no write.
+rewrite, any `permission_changes` and a `preview_sha256`. `--claim-root`
+alone is rejected: apply needs the reviewed digest, and a stale digest is
+`concurrent_edit` with no write.
 The apply plan is recomputed under the native guard serialization and the
 asset-store lock and must produce the same digest.
 

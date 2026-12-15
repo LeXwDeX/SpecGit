@@ -2049,9 +2049,12 @@ impl RebasedJournals {
         {
             return Ok(false);
         }
-        for gain in gains {
-            let (index, (_, _, journal)) = self
-                .records
+        // Re-record on a copy: `self` changes only once the re-recorded history
+        // proves the pair, so a refusal leaves no partial rewrite behind.
+        let mut records = self.records.clone();
+        let mut rewrites = Vec::new();
+        for gain in &gains {
+            let (index, (_, _, journal)) = records
                 .iter_mut()
                 .enumerate()
                 .find(|(_, (path, _, _))| *path == gain.journal)
@@ -2075,7 +2078,29 @@ impl RebasedJournals {
                     "Transaction journal exceeds its size allowance.",
                 ));
             }
+            rewrites.push((index, bytes));
+        }
+        // The re-recorded history must now prove the pair without any allowance.
+        if AssetStore::prove_pair(
+            &records,
+            initial_digest.to_owned(),
+            receipt_path,
+            receipt,
+            asset_path,
+            asset,
+            asset_digest,
+            false,
+            None,
+        )?
+        .is_none()
+        {
+            return Ok(false);
+        }
+        self.records = records;
+        for (index, bytes) in rewrites {
             self.changes[index].after = Some(bytes);
+        }
+        for gain in gains {
             if !self
                 .gains
                 .iter()
@@ -2084,15 +2109,7 @@ impl RebasedJournals {
                 self.gains.push(gain);
             }
         }
-        // The re-recorded history must now prove the pair without any allowance.
-        self.owned_pair(
-            initial_digest,
-            receipt_path,
-            receipt,
-            asset_path,
-            asset,
-            asset_digest,
-        )
+        Ok(true)
     }
 
     /// The permission records the claim re-recorded, as preview evidence.
