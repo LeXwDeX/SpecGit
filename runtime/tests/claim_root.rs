@@ -132,6 +132,18 @@ impl Pair {
     }
 
     fn command(&self, dir: &Path, args: &[&str]) -> Command {
+        self.configured(executable::command(), dir, args)
+    }
+
+    /// The binary this build was compiled with `test-fixtures`, never the one
+    /// `SPECGIT_TEST_BINARY` selects for installed-executable runs. Only it
+    /// has the `SPECGIT_FIXTURE_ASSET_PAUSE` hooks, so a test that pauses a
+    /// claim must spawn through here or the claim would never pause.
+    fn fixture_command(&self, dir: &Path, args: &[&str]) -> Command {
+        self.configured(Command::new(env!("CARGO_BIN_EXE_specgit")), dir, args)
+    }
+
+    fn configured(&self, mut command: Command, dir: &Path, args: &[&str]) -> Command {
         let mut selected = args.to_vec();
         if args.first() == Some(&"init") {
             selected.push("--manual-observe");
@@ -140,7 +152,6 @@ impl Pair {
         paths.extend(std::env::split_paths(
             &std::env::var_os("PATH").unwrap_or_default(),
         ));
-        let mut command = executable::command();
         command
             .current_dir(dir)
             .env("PATH", std::env::join_paths(paths).unwrap())
@@ -771,6 +782,76 @@ fn a_guard_receipt_missing_one_of_its_two_hooks_blocks_the_claim_until_restored(
 }
 
 #[test]
+fn a_setup_guard_receipt_with_an_edited_generation_blocks_the_claim_until_restored() {
+    let pair = Pair::new();
+    let sha = pair.preview();
+    let path = pair.copy.join(".git/specgit-v2/setup-guard-hooks.json");
+    let original = fs::read(&path).unwrap();
+    // Still a well-formed receipt, but no recorded transaction wrote it.
+    let mut value: Value = serde_json::from_slice(&original).unwrap();
+    assert!(value["generation"].is_string(), "{value}");
+    value["generation"] = Value::String("ab".repeat(32));
+    fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+
+    for args in [
+        vec!["setup", "--claim-root", "--dry-run"],
+        vec!["setup", "--claim-root", "--expect", sha.as_str()],
+    ] {
+        assert_refused_unchanged(&pair, &args);
+        let report = pair.copy_run(&args);
+        assert!(
+            report["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("cannot be proved from the recorded history"),
+            "{report}"
+        );
+    }
+
+    fs::write(&path, &original).unwrap();
+    let claimed = pair.copy_run(&["setup", "--claim-root", "--expect", &pair.preview()]);
+    assert_eq!(claimed["ok"], true, "{claimed}");
+    let doctor = pair.copy_run(&["doctor", "--offline"]);
+    assert_eq!(doctor["ok"], true, "{doctor}");
+}
+
+#[test]
+fn guard_hooks_without_any_guard_receipt_block_the_claim_until_the_receipt_returns() {
+    let pair = Pair::new();
+    let sha = pair.preview();
+    let path = pair.copy.join(".git/specgit-v2/setup-guard-hooks.json");
+    let original = fs::read(&path).unwrap();
+    let mode_source = pair
+        .copy
+        .join(".git/specgit-v2/agent-assets/ownership.json");
+    // The checkout lost the receipt but kept the hooks that carry the marker.
+    fs::remove_file(&path).unwrap();
+
+    for args in [
+        vec!["setup", "--claim-root", "--dry-run"],
+        vec!["setup", "--claim-root", "--expect", sha.as_str()],
+    ] {
+        assert_refused_unchanged(&pair, &args);
+        let report = pair.copy_run(&args);
+        assert!(
+            report["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("no Git guard ownership receipt exists"),
+            "{report}"
+        );
+    }
+
+    let mode = fs::metadata(&mode_source).unwrap().permissions();
+    fs::write(&path, &original).unwrap();
+    fs::set_permissions(&path, mode).unwrap();
+    let claimed = pair.copy_run(&["setup", "--claim-root", "--expect", &pair.preview()]);
+    assert_eq!(claimed["ok"], true, "{claimed}");
+    let doctor = pair.copy_run(&["doctor", "--offline"]);
+    assert_eq!(doctor["ok"], true, "{doctor}");
+}
+
+#[test]
 fn independent_and_setup_guard_receipts_together_block_the_claim_until_one_is_removed() {
     let pair = Pair::new();
     let sha = pair.preview();
@@ -894,7 +975,7 @@ fn an_asset_changed_after_the_claim_was_planned_fails_the_claim_with_the_receipt
         // The pause point exists only in the fixture build. It holds the claim
         // inside its lock, after planning and before the first record write.
         let child = pair
-            .command(&pair.copy, &["setup", "--claim-root", "--expect", &sha])
+            .fixture_command(&pair.copy, &["setup", "--claim-root", "--expect", &sha])
             .env("SPECGIT_FIXTURE_ASSET_PAUSE", "before-write:0")
             .env("SPECGIT_FIXTURE_ASSET_PAUSE_DIR", pause.path())
             .stdout(std::process::Stdio::piped())
@@ -932,4 +1013,59 @@ fn an_asset_changed_after_the_claim_was_planned_fails_the_claim_with_the_receipt
             "{name}: the receipt must still record the original root"
         );
     }
+}
+
+#[test]
+fn a_claim_that_leaves_doctor_failing_is_rolled_back_with_the_receipt_intact() {
+    let pair = Pair::new();
+    let sha = pair.preview();
+    let pause = tempfile::tempdir().unwrap();
+    let child = pair
+        .fixture_command(&pair.copy, &["setup", "--claim-root", "--expect", &sha])
+        .env("SPECGIT_FIXTURE_ASSET_PAUSE", "before-write:0")
+        .env("SPECGIT_FIXTURE_ASSET_PAUSE_DIR", pause.path())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !pause.path().join("ready").exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the claim never paused"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // Git's hooks path is an input doctor reads but the claim pins no snapshot
+    // of, so it changes between planning and the write without any dependency
+    // noticing. Only the post-write health check can see it.
+    let elsewhere = pair.copy.join(".git/elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    git(&pair.copy, &["config", "core.hooksPath", ".git/elsewhere"]);
+    let edited = without_transactions(tree(&pair.copy));
+    fs::write(pause.path().join("go"), b"go").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert_eq!(first_code(&report), "ownership_conflict", "{report}");
+    let message = report["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("rolled back") && message.contains("(setup check)"),
+        "{report}"
+    );
+    assert_eq!(
+        edited,
+        without_transactions(tree(&pair.copy)),
+        "a rolled-back claim must leave every record and asset as found"
+    );
+    let receipt = fs::read_to_string(
+        pair.copy
+            .join(".git/specgit-v2/agent-assets/ownership.json"),
+    )
+    .unwrap();
+    assert!(
+        receipt.contains(&serde_json::to_string(&*pair.original.to_string_lossy()).unwrap()),
+        "the receipt must still record the original root"
+    );
 }

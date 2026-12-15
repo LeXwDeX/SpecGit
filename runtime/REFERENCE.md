@@ -1401,6 +1401,12 @@ transaction. Before writing it proves, against the re-anchored records, that:
   Unix, is executable (the check `doctor` applies); a hook without an execute
   bit is refused with the hook named and the fix (`chmod +x`), as is a hook
   whose first line is not a supported shell shebang (restore `#!/bin/sh`);
+- a setup guard receipt and each of its hooks are provable from the re-anchored
+  transaction history (the proof the next refresh demands), so a receipt whose
+  digest no recorded transaction wrote, such as an edited `generation`, is
+  refused;
+- without any Git guard receipt, neither effective hook carries a SpecGit
+  marker (`doctor` refuses a marked hook no worktree owns);
 - no other file in the private state directory names the recorded root.
 
 Any difference is `ownership_conflict` and nothing is written. The inspected
@@ -1416,6 +1422,13 @@ entries) transaction `journal.json` under `assets`,
 `agent-assets` and the legacy guard store `transactions` (entry paths). Skills, guidance, host
 settings, Git hooks, other hooks, manual edits and unrelated directories are not
 touched; hook executable paths are refreshed later by ordinary `doctor`.
+
+After the writes, still under the same locks, the claim runs the health
+planners `doctor` runs for the project integration, the init guidance and the
+Git guard. If any returns an error, the claim is rolled back as one transaction
+and fails with `ownership_conflict` naming the failing check; the receipts are
+left as found. A plan that only proposes a repair (`doctor` status
+`change_required`) is not an error and does not undo the claim.
 
 The previous records are preserved in the transaction. Undo it with
 `setup --claim-root --rollback <transaction>`; the generic `setup --rollback`

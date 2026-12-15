@@ -237,7 +237,7 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
 
     let journals = AssetStore::rebase_journals(&proof_stores(&state_root), &recorded, root)?;
     let (guard_receipts, mut dependencies) =
-        crate::guard::rebased_receipts(&state_root, &recorded, root, hook_root)?;
+        crate::guard::rebased_receipts(&state_root, &recorded, root, hook_root, &journals)?;
 
     // The remainder of the receipt must match the disk exactly and be provable
     // from the re-anchored history, the same proof refresh will later perform.
@@ -431,6 +431,49 @@ pub async fn run(options: ClaimOptions, process: Process, cwd: &Path) -> Report 
     }
 }
 
+/// The health planners `doctor` runs for the project integration, the init
+/// guidance and the Git guard, called on the current disk state. Planning reads
+/// only, so it is safe under the claim's locks. An error is a state doctor
+/// rejects; a plan that merely proposes a repair is not one, as the claim does
+/// not promise a project that needs no repair. A missing or invalid
+/// declaration is a separate doctor finding unrelated to the receipt root.
+async fn doctor_findings(process: &Process, root: &Path, git_dir: &Path) -> Result<(), Diagnostic> {
+    let finding = |check: &str, d: Diagnostic| {
+        Diagnostic::new(
+            Code::OwnershipConflict,
+            "setup",
+            &format!(
+                "The claim was rolled back because doctor would reject the claimed state ({check} check): {}",
+                d.message
+            ),
+            "The claim was rolled back and the receipt is unchanged. Resolve the finding named above (`specgit doctor` reports it), then preview the claim again.",
+        )
+    };
+    let private = git_dir.join("specgit-v2");
+    let source = std::env::current_exe()
+        .map_err(|_| Diagnostic::input("Current executable is unavailable."))?;
+    crate::setup::project::health_plan_with_context(
+        process,
+        root,
+        &private.join("agent-assets"),
+        &source,
+    )
+    .await
+    .map_err(|d| finding("setup", d))?;
+    if let Some(declaration) = crate::config::snapshot(root)
+        .ok()
+        .and_then(|snapshot| snapshot.bytes)
+        .and_then(|bytes| crate::declaration::Declaration::parse(&bytes).ok())
+    {
+        crate::guidance::health_plan(root, &private, &declaration)
+            .map_err(|d| finding("guidance", d))?;
+    }
+    crate::guard::health_plan(process, root)
+        .await
+        .map_err(|d| finding("guard", d))?;
+    Ok(())
+}
+
 async fn execute(
     options: &ClaimOptions,
     process: &Process,
@@ -568,6 +611,13 @@ async fn execute(
     let applied = store.apply_recording_checked(locked.changes, &[], |_| {
         crate::setup::project::verify_dependencies(&dependencies)
     })?;
+    // Backstop: the checks above mirror what doctor demands, but doctor is the
+    // authority. Run its planners on the claimed state, still under both locks;
+    // a state doctor would reject is rolled back so the receipt stays as found.
+    if let Err(finding) = doctor_findings(process, &root, &git_dir).await {
+        store.rollback(&applied.transaction)?;
+        return Err(finding);
+    }
     drop(serialization);
     evidence["written"] = json!(true);
     evidence["transaction"] = json!(applied);

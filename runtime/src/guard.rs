@@ -1625,6 +1625,7 @@ pub(crate) fn rebased_receipts(
     recorded: &Path,
     current: &Path,
     hook_root: &Path,
+    journals: &assets::RebasedJournals,
 ) -> Result<(Vec<Change>, Vec<Change>), Diagnostic> {
     let refuse = |message: &str| {
         Diagnostic::new(
@@ -1668,6 +1669,7 @@ pub(crate) fn rebased_receipts(
                 "The recorded Git guard receipt does not list exactly the pre-commit and pre-push hooks.",
             ));
         }
+        let mut inspected = Vec::new();
         for (stage, hook) in &mut receipt.hooks {
             let moved = assets::rebase_path(&hook.path, recorded, current).ok_or_else(|| {
                 refuse("A recorded Git hook lies outside the recorded project root.")
@@ -1725,16 +1727,61 @@ pub(crate) fn rebased_receipts(
                 after: current_hook.bytes.clone(),
                 permissions: current_hook.permissions.clone(),
             });
+            inspected.push((moved.clone(), current_hook));
             hook.path = moved;
         }
         let after = serde_json::to_vec_pretty(&receipt)
             .map_err(|_| Diagnostic::input("The Git guard receipt cannot be represented."))?;
+        // A setup receipt must stay provable from the re-anchored transaction
+        // history, the proof `plan_named` demands of every hook on the next
+        // refresh. A receipt whose digest the history never recorded (for example
+        // an edited generation) would be accepted here and rejected there.
+        if name == "setup-guard-hooks.json" {
+            let before = snapshot.digest().expect("present receipt");
+            let rewritten = Snapshot {
+                bytes: Some(after.clone()),
+                permissions: snapshot.permissions.clone(),
+            };
+            for (hook_path, hook_snapshot) in &inspected {
+                if !journals.owned_pair(
+                    &before,
+                    &path,
+                    &rewritten,
+                    hook_path,
+                    hook_snapshot,
+                    None,
+                )? {
+                    return Err(refuse(
+                        "The setup guard receipt or a hook's ownership and permissions cannot be proved from the recorded history.",
+                    ));
+                }
+            }
+        }
         changes.push(Change {
             path,
             permissions: snapshot.permissions.clone(),
             before: snapshot,
             after: Some(after),
         });
+    }
+    if changes.is_empty() {
+        // Without a receipt `health_plan` refuses a hook carrying a SpecGit
+        // marker, as no worktree owns it; the claim cannot make it owned.
+        for stage in ["pre-commit", "pre-push"] {
+            let path = hook_root.join(stage);
+            let hook = Snapshot::read(&path)?;
+            let marker = b"specgit-v2:pre-";
+            if hook
+                .bytes
+                .as_deref()
+                .is_some_and(|contents| contents.windows(marker.len()).any(|part| part == marker))
+            {
+                return Err(refuse(&format!(
+                    "The Git {stage} hook contains a SpecGit marker but no Git guard ownership receipt exists: {}.",
+                    path.display()
+                )));
+            }
+        }
     }
     Ok((changes, dependencies))
 }
