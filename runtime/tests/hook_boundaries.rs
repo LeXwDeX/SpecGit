@@ -1476,6 +1476,13 @@ const REMOVE_GUARD: [&str; 5] = [
     "guard",
 ];
 
+/// What `doctor` reports in a worktree that borrows a guard whose hooks Git can run.
+#[cfg(unix)]
+fn healthy_borrower_guard_check() -> Value {
+    let (f, _parent, sibling) = owner_with_borrower(0o755);
+    doctor_guard(&f, &sibling)
+}
+
 /// The owner repairs the guard that a linked worktree borrows; the borrower
 /// keeps working and may borrow again afterwards.
 #[cfg(unix)]
@@ -1483,8 +1490,13 @@ const REMOVE_GUARD: [&str; 5] = [
 fn setup_in_the_owner_worktree_regrants_a_guard_that_a_linked_worktree_borrows() {
     for (mode, after) in [(0o654, 0o754), (0o644, 0o755)] {
         let (f, _parent, sibling) = owner_with_borrower(mode);
+        // The borrower's Git skips the shared hook too: it reports what the owner does.
         let borrower_before = doctor_guard(&f, &sibling);
-        assert_ne!(borrower_before["status"], "unknown", "{borrower_before}");
+        assert_eq!(borrower_before["status"], "unknown", "{borrower_before}");
+        assert_ne!(
+            borrower_before["diagnostic"]["code"], "ownership_conflict",
+            "{borrower_before}"
+        );
         let owner = doctor_guard(&f, &f.root);
         assert_eq!(owner["status"], "unknown", "{mode:o}: {owner}");
         assert_ne!(owner["diagnostic"]["code"], "ownership_conflict", "{owner}");
@@ -1498,9 +1510,10 @@ fn setup_in_the_owner_worktree_regrants_a_guard_that_a_linked_worktree_borrows()
             assert_eq!(mode_of(&f, stage), after, "{mode:o} {stage}");
         }
         assert_eq!(doctor_guard(&f, &f.root)["status"], "current", "{mode:o}");
+        // Once the owner repairs the hook, the borrower is back to its healthy report.
         assert_eq!(
-            doctor_guard(&f, &sibling)["status"],
-            borrower_before["status"],
+            doctor_guard(&f, &sibling),
+            healthy_borrower_guard_check(),
             "{mode:o}"
         );
         let borrowed = run_in(&f, &sibling, &SETUP_GUARD);
@@ -1509,6 +1522,115 @@ fn setup_in_the_owner_worktree_regrants_a_guard_that_a_linked_worktree_borrows()
         assert_eq!(f.run(&SETUP_GUARD)["exit"], 0);
         assert_eq!(write_snapshot(&f.root), settled, "{mode:o}");
     }
+}
+
+/// A linked worktree that borrows the owner's guard runs the same shared hook, so
+/// `doctor` there judges it like the owner's does and points at the owner's
+/// worktree for the repair. It writes nothing, and the owner's report is unchanged.
+#[cfg(unix)]
+#[test]
+fn doctor_in_a_borrowing_worktree_reports_a_shared_hook_git_would_skip() {
+    for mode in [0o644, 0o654, 0o645, 0o655] {
+        let (f, _parent, sibling) = owner_with_borrower(mode);
+        let before = write_snapshot(&f.root);
+        let owner = doctor_guard(&f, &f.root);
+        let borrower = doctor_guard(&f, &sibling);
+        assert_eq!(write_snapshot(&f.root), before, "{mode:o}: doctor wrote");
+        assert_eq!(borrower["status"], "unknown", "{mode:o}: {borrower}");
+        let diagnostic = &borrower["diagnostic"];
+        assert_eq!(
+            diagnostic["code"], "evidence_rejected",
+            "{mode:o}: {borrower}"
+        );
+        assert_eq!(
+            diagnostic["message"], owner["diagnostic"]["message"],
+            "{mode:o}: the borrower names what the owner names"
+        );
+        let remedy = diagnostic["remedy"].as_str().unwrap();
+        assert!(
+            remedy.contains("specgit setup --hook-purpose guard"),
+            "{mode:o}: {remedy}"
+        );
+        assert!(
+            remedy.contains(f.root.to_str().unwrap()),
+            "{mode:o}: the remedy names the owner's worktree: {remedy}"
+        );
+        // The owner keeps its own remedy, without a pointer to another worktree.
+        assert!(
+            !owner["diagnostic"]["remedy"]
+                .as_str()
+                .unwrap()
+                .contains("borrows"),
+            "{mode:o}: {owner}"
+        );
+    }
+}
+
+/// With the hooks runnable the borrower reports what it did before, and a
+/// repository without a guard is unaffected.
+#[cfg(unix)]
+#[test]
+fn doctor_in_a_borrowing_worktree_is_unchanged_while_the_hook_is_runnable() {
+    for mode in [0o744, 0o755, 0o775] {
+        let (f, _parent, sibling) = owner_with_borrower(mode);
+        let borrower = doctor_guard(&f, &sibling);
+        assert_ne!(borrower["status"], "unknown", "{mode:o}: {borrower}");
+        assert!(
+            borrower.get("diagnostic").is_none_or(Value::is_null),
+            "{borrower}"
+        );
+        assert_eq!(doctor_guard(&f, &f.root)["status"], "current", "{mode:o}");
+    }
+    let f = delivery::Fixture::new("github");
+    let (_parent, sibling) = add_linked_worktree(&f.root, "linked");
+    for dir in [&f.root, &sibling] {
+        let check = doctor_guard(&f, dir);
+        assert_ne!(check["status"], "unknown", "{check}");
+        assert!(
+            check.get("diagnostic").is_none_or(Value::is_null),
+            "{check}"
+        );
+    }
+}
+
+/// A guard installed with `guard --install` and borrowed by a linked worktree is
+/// judged the same way, and the owner's `chmod u+x` clears the borrower's report.
+#[cfg(unix)]
+#[test]
+fn doctor_in_a_borrowing_worktree_follows_an_independent_guard() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = delivery::Fixture::new("github");
+    fs::create_dir_all(f.root.join(".git/hooks")).unwrap();
+    for stage in ["pre-commit", "pre-push"] {
+        fs::write(
+            f.root.join(".git/hooks").join(stage),
+            "#!/bin/sh\necho own\n",
+        )
+        .unwrap();
+    }
+    guard(&f, "--install");
+    let (_parent, sibling) = add_linked_worktree(&f.root, "linked");
+    let healthy = doctor_guard(&f, &sibling);
+    assert_ne!(healthy["status"], "unknown", "{healthy}");
+    for stage in ["pre-commit", "pre-push"] {
+        let hook = f.root.join(".git/hooks").join(stage);
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o654)).unwrap();
+    }
+    let before = write_snapshot(&f.root);
+    let borrower = doctor_guard(&f, &sibling);
+    assert_eq!(write_snapshot(&f.root), before);
+    assert_eq!(borrower["status"], "unknown", "{borrower}");
+    assert_eq!(
+        borrower["diagnostic"]["code"], "evidence_rejected",
+        "{borrower}"
+    );
+    assert_eq!(doctor_guard(&f, &f.root)["status"], "unknown");
+    for stage in ["pre-commit", "pre-push"] {
+        let hook = f.root.join(".git/hooks").join(stage);
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o754)).unwrap();
+    }
+    assert_eq!(doctor_guard(&f, &sibling), healthy);
+    assert_eq!(doctor_guard(&f, &f.root)["status"], "current");
 }
 
 /// Removing the guard purpose while a linked worktree still uses it moves the

@@ -801,22 +801,35 @@ pub async fn health_plan(
         for stage in ["pre-commit", "pre-push"] {
             let path = hook_root.join(stage);
             let snapshot = Snapshot::read(&path)?;
-            let Some(contents) = snapshot.bytes else {
+            let Some(contents) = snapshot.bytes.as_deref() else {
                 continue;
             };
             let marker = b"specgit-v2:pre-";
-            if contents.windows(marker.len()).any(|part| part == marker)
-                && owner(process, &root, &path).await?.is_none()
-            {
-                return Err(Diagnostic::new(
-                    Code::OwnershipConflict,
-                    "git_guard_health",
-                    &format!(
-                        "The Git hook {} contains a SpecGit marker but this worktree has no guard ownership receipt.",
-                        path.display()
-                    ),
-                    "Preserve the hook and recover its ownership receipt or inspect the owning sibling worktree before making changes.",
-                ));
+            if contents.windows(marker.len()).any(|part| part == marker) {
+                let Some(owner_root) = owner(process, &root, &path).await? else {
+                    return Err(Diagnostic::new(
+                        Code::OwnershipConflict,
+                        "git_guard_health",
+                        &format!(
+                            "The Git hook {} contains a SpecGit marker but this worktree has no guard ownership receipt.",
+                            path.display()
+                        ),
+                        "Preserve the hook and recover its ownership receipt or inspect the owning sibling worktree before making changes.",
+                    ));
+                };
+                // A borrowed guard runs through the shared hook: Git skips it
+                // here exactly when it skips it in the owner's worktree.
+                if !runnable_hook(&snapshot) {
+                    let mut skipped = hook_not_runnable(stage, &path, &snapshot);
+                    if owner_root != root {
+                        skipped.remedy = format!(
+                            "This worktree borrows the guard that {} owns; run the repair there. {}",
+                            owner_root.display(),
+                            skipped.remedy
+                        );
+                    }
+                    return Err(skipped);
+                }
             }
         }
         return Ok(None);

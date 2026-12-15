@@ -1722,8 +1722,13 @@ set: `0644`, `0654`, `0645` and `0655` are not, `0744`, `0755` and `0775` are.
 `doctor` reports a recorded hook that is
 not runnable as an `unknown` guard check with an `error` diagnostic that names
 the hook and, for a group- or other-only execute bit, says Git run by the file
-owner will skip it; a setup in a linked worktree that would borrow such
-a guard, and `setup --claim-root`, refuse it the same way. Doctor changes
+owner will skip it. `doctor` in a linked worktree that borrows the guard of
+another worktree (it has no receipt of its own, and the shared hooks carry a
+guard block that sibling's or the shared custody's record proves) judges the
+shared hook the same way and reports the same diagnostic; its remedy adds that
+the repair is made in the worktree that owns the guard. A setup in a linked
+worktree that would borrow such a guard, and `setup --claim-root`, refuse it the
+same way. Doctor changes
 nothing and judges runnability before it proves ownership, so the remedy covers
 both causes. A hook changed after it was recorded (the record holds the owner's
 execute bit) is repaired by restoring the recorded mode, for example `chmod u+x`
