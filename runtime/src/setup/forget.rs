@@ -173,13 +173,15 @@ fn purpose_name(purpose: HookPurpose) -> &'static str {
 
 /// An older receipt carries no per-host purposes; they are derived from the
 /// recorded hook events. A host that stays registered but has no session
-/// context hook (only `PreToolUse`, guard or observe hooks) cannot be written
-/// into a version 4 receipt, which requires `context` exactly for hosts with
-/// hooks. Name each such host and the purposes its kept hooks imply, so the
-/// refusal is actionable instead of a generic receipt validation failure.
+/// context hook (only `PreToolUse` or `Stop` guard hooks, or observe hooks)
+/// cannot be written into a version 4 receipt, which requires `context` exactly
+/// for hosts with hooks. Name each such host and the purposes its kept hooks
+/// imply, so the refusal is actionable instead of a generic receipt validation
+/// failure. The validator's own message is kept, so a second cause is not hidden.
 fn legacy_incomplete(
     remaining: &ProjectReceipt,
     implied: &BTreeMap<String, BTreeSet<HookPurpose>>,
+    cause: &str,
 ) -> Option<Diagnostic> {
     // Only an older receipt has derived purposes; a version 4 receipt keeps the
     // generic refusal.
@@ -220,7 +222,7 @@ fn legacy_incomplete(
         Code::OwnershipConflict,
         "setup",
         &format!(
-            "Nothing was abandoned. The receipt that would remain is not valid because of an older receipt's kept hooks. Findings: {}.",
+            "Nothing was abandoned. The receipt that would remain is not valid because of an older receipt's kept hooks. Findings: {}. Validation: {cause}",
             findings.join("; ")
         ),
         &format!(
@@ -474,7 +476,7 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
     let receipt_bytes = serde_json::to_vec_pretty(&receipt)
         .map_err(|_| refuse("The remaining project receipt cannot be represented."))?;
     let remaining: ProjectReceipt = decode(&receipt_bytes).map_err(|cause| {
-        legacy_incomplete(&receipt, &implied).unwrap_or_else(|| {
+        legacy_incomplete(&receipt, &implied, &cause.message).unwrap_or_else(|| {
             refuse(&format!(
                 "The receipt that would remain is not a valid project receipt: {}",
                 cause.message

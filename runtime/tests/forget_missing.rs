@@ -1123,6 +1123,16 @@ fn an_older_receipt_whose_kept_host_lacks_session_context_is_refused_in_the_prev
             &["setup", "--forget-missing", "--expect", &"0".repeat(64)],
         );
         assert_eq!(applied["ok"], false, "{name}: {applied}");
+        // The apply refuses with the same diagnostic before any digest check.
+        assert_eq!(
+            first_code(&applied),
+            "ownership_conflict",
+            "{name}: {applied}"
+        );
+        assert_eq!(
+            applied["diagnostics"][0]["message"], diagnostic["message"],
+            "{name}: {applied}"
+        );
         assert_eq!(before, tree(&dir), "{name}: a refusal writes nothing");
 
         // The remedy works: with the Codex hooks removed by hand as well, both
