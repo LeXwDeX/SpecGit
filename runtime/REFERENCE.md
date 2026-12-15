@@ -1395,7 +1395,8 @@ transaction. Before writing it proves, against the re-anchored records, that:
 - every recorded Git guard hook, moved into this root, is the hook Git now
   runs (the effective hooks path), still contains its recorded block and, on
   Unix, is executable (the check `doctor` applies); a hook without an execute
-  bit is refused with the hook named and the fix (`chmod +x`);
+  bit is refused with the hook named and the fix (`chmod +x`), as is a hook
+  whose first line is not a supported shell shebang (restore `#!/bin/sh`);
 - no other file in the private state directory names the recorded root.
 
 Any difference is `ownership_conflict` and nothing is written. The inspected

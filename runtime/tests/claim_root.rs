@@ -695,6 +695,46 @@ fn a_git_hook_without_execute_permission_blocks_the_claim_until_restored() {
     }
 }
 
+#[test]
+fn a_git_hook_with_a_non_shell_shebang_blocks_the_claim_until_restored() {
+    for stage in ["pre-commit", "pre-push"] {
+        let pair = Pair::new();
+        let sha = pair.preview();
+        let hook = pair.copy.join(".git/hooks").join(stage);
+        let original = fs::read_to_string(&hook).unwrap();
+        let first = original.lines().next().unwrap();
+        assert!(first.starts_with("#!") && first.ends_with("sh"), "{first}");
+        // The managed block and the execute bit stay intact; only the
+        // interpreter changes, so Git would run the shell guard with Python.
+        let edited = original.replacen(first, "#!/usr/bin/python3", 1);
+        fs::write(&hook, &edited).unwrap();
+
+        for args in [
+            vec!["setup", "--claim-root", "--dry-run"],
+            vec!["setup", "--claim-root", "--expect", sha.as_str()],
+        ] {
+            assert_refused_unchanged(&pair, &args);
+            let report = pair.copy_run(&args);
+            let diagnostic = &report["diagnostics"][0];
+            let message = diagnostic["message"].as_str().unwrap();
+            assert!(
+                message.contains(stage) && message.contains("shebang"),
+                "{stage}: {report}"
+            );
+            assert!(
+                diagnostic["remedy"].as_str().unwrap().contains("#!/bin/sh"),
+                "{stage}: {report}"
+            );
+        }
+
+        fs::write(&hook, &original).unwrap();
+        let claimed = pair.copy_run(&["setup", "--claim-root", "--expect", &pair.preview()]);
+        assert_eq!(claimed["ok"], true, "{stage}: {claimed}");
+        let doctor = pair.copy_run(&["doctor", "--offline"]);
+        assert_eq!(doctor["ok"], true, "{stage}: {doctor}");
+    }
+}
+
 /// Everything the claim may rewrite or must keep, except the transaction
 /// directories, which legitimately gain a rolled-back journal on failure.
 fn without_transactions(mut files: BTreeMap<PathBuf, Vec<u8>>) -> BTreeMap<PathBuf, Vec<u8>> {

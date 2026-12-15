@@ -1625,7 +1625,7 @@ fn read_dependency(path: &Path) -> Result<Change, Diagnostic> {
 /// the recorded root (an external hooks directory) is never re-anchored, and
 /// the moved path must be the hook Git now runs (`hook_root`), as the guard
 /// planner requires on the next refresh. A hook that Git could not execute is
-/// refused too, as `health_plan` would report it. Besides the receipt rewrites,
+/// refused too, as is a hook whose first line is not a supported shell shebang (`hook_shebang`), as `health_plan` would report it. Besides the receipt rewrites,
 /// the inspected hook files are returned as read dependencies for the caller to
 /// recheck before writing.
 pub(crate) fn rebased_receipts(
@@ -1688,6 +1688,23 @@ pub(crate) fn rebased_receipts(
                         moved.display()
                     ),
                     "Nothing was changed. Restore its execute permission (for example `chmod +x` on that file), then preview the claim again.",
+                ));
+            }
+            // Git runs the hook through its first line; `health_plan` judges the
+            // same way, and a hook another interpreter would run fails there.
+            let script = current_hook
+                .bytes
+                .as_deref()
+                .and_then(|contents| std::str::from_utf8(contents).ok());
+            if script.is_none_or(|script| hook_shebang(script).is_err()) {
+                return Err(Diagnostic::new(
+                    Code::OwnershipConflict,
+                    "git_guard",
+                    &format!(
+                        "The Git {stage} hook is not valid UTF-8 or does not start with a supported shell shebang, so Git could not run its guard: {}.",
+                        moved.display()
+                    ),
+                    "Nothing was changed. Restore the first line the guard generates (`#!/bin/sh`) in that hook, then preview the claim again.",
                 ));
             }
             dependencies.push(Change {
