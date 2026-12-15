@@ -68,6 +68,18 @@ fn path_needles(path: &Path) -> [Vec<u8>; 2] {
     [raw.into_bytes(), escaped.into_bytes()]
 }
 
+/// Whether the byte after a path occurrence ends that path: a separator, a
+/// string or line delimiter, or the end of the file. A longer name such as
+/// `proj-copy-old` after `proj-copy` does not end the current root.
+fn ends_path(next: Option<u8>) -> bool {
+    next.is_none_or(|byte| {
+        matches!(
+            byte,
+            b'/' | b'\\' | b'"' | b'\'' | b'\n' | b'\r' | b'\t' | 0
+        )
+    })
+}
+
 /// Anything that still names the recorded root is a record the claim does not
 /// understand. Transaction directories are excluded: their journals are
 /// re-anchored explicitly and their backups preserve earlier bytes on purpose.
@@ -88,7 +100,9 @@ fn scan_for_recorded_root(
             .any(|(needle, current)| {
                 bytes.windows(needle.len()).enumerate().any(|(at, window)| {
                     window == needle.as_slice()
-                        && !(current.len() > needle.len() && bytes[at..].starts_with(current))
+                        && !(current.len() > needle.len()
+                            && bytes[at..].starts_with(current)
+                            && ends_path(bytes.get(at + current.len()).copied()))
                 })
             })
     };
@@ -531,4 +545,24 @@ async fn execute(
         applied.transaction
     ));
     Ok(evidence)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn current_root_exemption_requires_a_whole_path() {
+        let state = tempfile::tempdir().unwrap();
+        let recorded = Path::new("/srv/proj");
+        let current = Path::new("/srv/proj-copy");
+        let file = state.path().join("record.json");
+        let empty = BTreeSet::new();
+        std::fs::write(&file, br#"{"root":"/srv/proj-copy/sub"}"#).unwrap();
+        scan_for_recorded_root(state.path(), recorded, current, &empty).unwrap();
+        std::fs::write(&file, br#"{"root":"/srv/proj-copy"}"#).unwrap();
+        scan_for_recorded_root(state.path(), recorded, current, &empty).unwrap();
+        std::fs::write(&file, br#"{"root":"/srv/proj-copy-old"}"#).unwrap();
+        assert!(scan_for_recorded_root(state.path(), recorded, current, &empty).is_err());
+    }
 }
