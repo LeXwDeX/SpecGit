@@ -714,7 +714,7 @@ fn a_git_hook_only_other_users_can_execute_blocks_the_claim_until_the_owner_can(
     let sha = pair.preview();
     let hook = pair.copy.join(".git/hooks/pre-push");
     let mode = fs::metadata(&hook).unwrap().permissions().mode();
-    // Git runs a hook as its owner: a group or other execute bit alone does not
+    // Git run by the owner checks only the owner's bit: a group or other bit alone does not
     // make the hook runnable, so the claim refuses it like a missing bit.
     for drifted in [0o654, 0o645, 0o655] {
         fs::set_permissions(&hook, fs::Permissions::from_mode(drifted)).unwrap();
@@ -729,7 +729,7 @@ fn a_git_hook_only_other_users_can_execute_blocks_the_claim_until_the_owner_can(
             assert!(
                 message.contains("pre-push")
                     && message.contains("not executable by its owner")
-                    && message.contains("runs hooks as the file owner"),
+                    && message.contains("Git run by the file owner"),
                 "{drifted:o}: {report}"
             );
             assert!(

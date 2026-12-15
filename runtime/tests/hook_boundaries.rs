@@ -1034,8 +1034,8 @@ fn guard_health(report: &Value) -> Value {
         .clone()
 }
 
-/// Git runs a hook as the file's owner, so only the owner's execute bit makes a
-/// recorded hook runnable; a hook only its group or other users may execute is
+/// Git run by the file's owner checks only the owner's execute bit, so only that
+/// bit makes a recorded hook runnable; a hook only its group or other users may execute is
 /// skipped by Git and the guard silently does not run.
 #[cfg(unix)]
 #[test]
@@ -1074,7 +1074,7 @@ fn doctor_requires_the_owner_execute_bit_on_a_recorded_guard_hook() {
             if mode & 0o011 != 0 {
                 assert!(
                     message.contains("group or other users")
-                        && message.contains("runs hooks as the file owner"),
+                        && message.contains("Git run by the file owner"),
                     "{label}"
                 );
             } else {
@@ -1300,8 +1300,8 @@ fn restoring_a_recorded_mode_repairs_a_changed_guard_hook() {
     );
 }
 
-/// A linked worktree that borrows the owner's guard needs hooks Git can run as
-/// their owner, so a hook only its group or other users may execute is refused.
+/// A linked worktree that borrows the owner's guard needs hooks Git, run by
+/// their owner, can execute, so a hook only its group or other users may execute is refused.
 #[cfg(unix)]
 #[test]
 fn borrowing_a_guard_refuses_hooks_the_owner_cannot_execute() {

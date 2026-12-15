@@ -1401,8 +1401,8 @@ transaction. Before writing it proves, against the re-anchored records, that:
   runs (the effective hooks path), still contains its recorded block and, on
   Unix, is executable by its owner (the check `doctor` applies); a hook without
   the owner's execute bit is refused with the hook named and the fix (`chmod +x`,
-  or `chmod u+x` when only its group or other users may execute it, as Git runs
-  hooks as the file owner and skips such a hook), as is a hook
+  or `chmod u+x` when only its group or other users may execute it, as Git run
+  by the file owner checks only the owner's bit and skips such a hook), as is a hook
   whose first line is not a supported shell shebang (restore `#!/bin/sh`);
 - on Unix, a setup guard hook whose transaction history records it without any
   execute bit (for example `0644`) but which now has the owner execute bit is
@@ -1639,22 +1639,27 @@ short options containing `n`, `D`, `t`, `o` or `O`, and ambiguous quoting. The
 check is conservative: `-euo pipefail` and `-O extglob` are also rejected; use a
 simpler shebang or put `set -o` in the managed body after the guard block.
 Refresh and health planning apply the same validation to an already recorded
-hook. On Unix, Git runs a hook as the file's owner and skips one that only its
-group or other users may execute, so a recorded hook counts as runnable only
-when the owner's execute bit (`0100`) is set: `0644`, `0654`, `0645` and `0655`
-are not, `0744`, `0755` and `0775` are. `doctor` reports a recorded hook that is
+hook. On Unix, Git checks execute permission for the user who runs it; for the
+hook's owner, the usual case, only the owner's bit counts, so Git run by the
+owner skips a hook that only its group or other users may execute. A recorded
+hook therefore counts as runnable only when the owner's execute bit (`0100`) is
+set: `0644`, `0654`, `0645` and `0655` are not, `0744`, `0755` and `0775` are.
+`doctor` reports a recorded hook that is
 not runnable as an `unknown` guard check with an `error` diagnostic that names
-the hook and, for a group- or other-only execute bit, says Git runs hooks as the
-file owner and will skip it; a setup in a linked worktree that would borrow such
+the hook and, for a group- or other-only execute bit, says Git run by the file
+owner will skip it; a setup in a linked worktree that would borrow such
 a guard, and `setup --claim-root`, refuse it the same way. Doctor changes
 nothing and judges runnability before it proves ownership, so the remedy covers
 both causes. A hook changed after it was recorded (the record holds the owner's
 execute bit) is repaired by restoring the recorded mode, for example `chmod u+x`.
 A record that itself lacks the owner's execute bit (left by an earlier version)
 differs from the file after `chmod u+x` alone and ends in `ownership_conflict`:
-run `setup --remove-hook-purpose guard`, `chmod u+x` on each named hook, then
-`setup --hook-purpose guard` (for `guard --install`, `guard --uninstall`,
-`chmod u+x`, `guard --install`). Setup and `guard --install` make a hook without
+with the file at its recorded mode (undo an earlier `chmod u+x` with
+`chmod u-x`), run `setup --remove-hook-purpose guard`, `chmod u+x` on each named
+hook, then `setup --hook-purpose guard` (for `guard --install`, `guard --uninstall`,
+`chmod u+x`, `guard --install`). While another worktree of the repository exists,
+setup keeps the shared guard hooks and their record, so the setup steps succeed
+only after those worktrees are removed. Setup and `guard --install` make a hook without
 any execute bit `0755` and, for a hook they have not recorded before that only its
 group or other users may execute, add only the owner's execute bit (`0654`
 becomes `0754`). A hook that is already recorded keeps its mode, so the record
