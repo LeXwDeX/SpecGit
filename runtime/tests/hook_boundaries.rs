@@ -977,6 +977,363 @@ fn doctor_verifies_retained_setup_guard_after_its_project_receipt_is_rolled_back
     }
 }
 
+/// Every proof-bearing journal under the checkout's private state.
+#[cfg(unix)]
+fn journals(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    fn walk(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, found);
+            } else if path.file_name().is_some_and(|name| name == "journal.json") {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(&root.join(".git/specgit-v2"), &mut found);
+    found
+}
+
+/// Make the history record, and the file carry, `mode` for a guard hook, as a
+/// hook installed by an earlier version leaves it. Returns the entries edited.
+#[cfg(unix)]
+fn set_recorded_hook_mode(root: &std::path::Path, stage: &str, mode: u32) -> usize {
+    use std::os::unix::fs::PermissionsExt;
+    let mut edited = 0;
+    for journal in journals(root) {
+        let mut value: Value = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+        for entry in value["entries"].as_array_mut().unwrap() {
+            if entry["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with(&format!(".git/hooks/{stage}")))
+                && entry["after_permissions"]["unix_mode"].is_u64()
+            {
+                entry["after_permissions"]["unix_mode"] = json!(mode);
+                edited += 1;
+            }
+        }
+        fs::write(&journal, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    }
+    fs::set_permissions(
+        root.join(".git/hooks").join(stage),
+        fs::Permissions::from_mode(mode),
+    )
+    .unwrap();
+    edited
+}
+
+#[cfg(unix)]
+fn guard_health(report: &Value) -> Value {
+    report["evidence"]["health"]["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["id"] == "guard")
+        .unwrap()
+        .clone()
+}
+
+/// Git run by the file's owner checks only the owner's execute bit, so only that
+/// bit makes a recorded hook runnable; a hook only its group or other users may execute is
+/// skipped by Git and the guard silently does not run.
+#[cfg(unix)]
+#[test]
+fn doctor_requires_the_owner_execute_bit_on_a_recorded_guard_hook() {
+    use std::os::unix::fs::PermissionsExt;
+    for stage in ["pre-commit", "pre-push"] {
+        for (mode, runnable) in [
+            (0o644, false),
+            (0o654, false),
+            (0o645, false),
+            (0o655, false),
+            (0o744, true),
+            (0o755, true),
+            (0o775, true),
+        ] {
+            let f = delivery::Fixture::new("github");
+            let installed = f.run(&["setup", "--agent", "generic", "--hook-purpose", "guard"]);
+            assert_eq!(installed["exit"], 0, "{installed}");
+            assert!(set_recorded_hook_mode(&f.root, stage, mode) > 0);
+            let hook = f.root.join(".git/hooks").join(stage);
+            let doctor = f.run(&["doctor", "--offline"]);
+            let check = guard_health(&doctor);
+            let label = format!("{stage} {mode:o}: {check}");
+            if runnable {
+                assert_eq!(check["status"], "current", "{label}");
+                continue;
+            }
+            assert_eq!(check["status"], "unknown", "{label}");
+            assert_eq!(check["severity"], "error", "{label}");
+            let diagnostic = &check["diagnostic"];
+            let message = diagnostic["message"].as_str().unwrap();
+            assert!(
+                message.contains(stage) && message.contains(".git/hooks"),
+                "{label}"
+            );
+            if mode & 0o011 != 0 {
+                assert!(
+                    message.contains("group or other users")
+                        && message.contains("Git run by the file owner"),
+                    "{label}"
+                );
+            } else {
+                assert!(message.contains("not executable by its owner"), "{label}");
+            }
+            assert!(
+                diagnostic["remedy"].as_str().unwrap().contains("chmod u+x"),
+                "{label}"
+            );
+            // Diagnosis only: doctor repairs nothing and never changes the mode.
+            assert_eq!(
+                fs::metadata(&hook).unwrap().permissions().mode() & 0o777,
+                mode,
+                "{label}"
+            );
+        }
+    }
+}
+
+/// Installing over a hook that only its group or other users may execute adds
+/// the owner's execute bit and nothing else; a hook without any execute bit
+/// still becomes 0755, and a hook the owner can run keeps its mode.
+#[cfg(unix)]
+#[test]
+fn guard_install_gives_the_owner_the_execute_bit_without_widening_other_modes() {
+    use std::os::unix::fs::PermissionsExt;
+    for (before, after) in [
+        (0o644, 0o755),
+        (0o654, 0o754),
+        (0o645, 0o745),
+        (0o655, 0o755),
+        (0o744, 0o744),
+        (0o775, 0o775),
+    ] {
+        let f = delivery::Fixture::new("github");
+        let hook = f.root.join(".git/hooks/pre-push");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, "#!/bin/sh\necho own\n").unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(before)).unwrap();
+        let installed = f.run(&["setup", "--agent", "generic", "--hook-purpose", "guard"]);
+        assert_eq!(installed["exit"], 0, "{before:o}: {installed}");
+        assert_eq!(
+            fs::metadata(&hook).unwrap().permissions().mode() & 0o777,
+            after,
+            "{before:o}"
+        );
+        let doctor = f.run(&["doctor", "--offline"]);
+        assert_eq!(
+            guard_health(&doctor)["status"],
+            "current",
+            "{before:o}: {doctor}"
+        );
+    }
+}
+
+/// An installation left by an earlier version records a hook that only its group
+/// or other users may execute, with the file and the record both at `mode`.
+#[cfg(unix)]
+fn install_recorded_guard(mode: u32) -> delivery::Fixture {
+    let f = delivery::Fixture::new("github");
+    // The user's own hooks come first, so removing the guard keeps the files.
+    fs::create_dir_all(f.root.join(".git/hooks")).unwrap();
+    for stage in ["pre-commit", "pre-push"] {
+        fs::write(
+            f.root.join(".git/hooks").join(stage),
+            "#!/bin/sh\necho own\n",
+        )
+        .unwrap();
+    }
+    let installed = f.run(&["setup", "--agent", "generic", "--hook-purpose", "guard"]);
+    assert_eq!(installed["exit"], 0, "{installed}");
+    for stage in ["pre-commit", "pre-push"] {
+        assert!(set_recorded_hook_mode(&f.root, stage, mode) > 0);
+    }
+    f
+}
+
+#[cfg(unix)]
+fn mode_of(f: &delivery::Fixture, stage: &str) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(f.root.join(".git/hooks").join(stage))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777
+}
+
+/// A hook the project already recorded that only its group or other users may
+/// execute keeps its mode when setup runs again, so
+/// the record and the file stay equal: no new `ownership_conflict` appears and
+/// doctor keeps naming the real problem.
+#[cfg(unix)]
+#[test]
+fn setup_never_changes_the_mode_of_an_already_recorded_guard_hook() {
+    for mode in [0o654, 0o645, 0o655] {
+        let f = install_recorded_guard(mode);
+        let before = guard_health(&f.run(&["doctor", "--offline"]));
+        assert_eq!(before["status"], "unknown", "{mode:o}: {before}");
+        assert_ne!(
+            before["diagnostic"]["code"], "ownership_conflict",
+            "{before}"
+        );
+        let again = f.run(&["setup", "--agent", "generic", "--hook-purpose", "guard"]);
+        assert_eq!(again["exit"], 0, "{mode:o}: {again}");
+        for stage in ["pre-commit", "pre-push"] {
+            assert_eq!(mode_of(&f, stage), mode, "{mode:o} {stage}");
+        }
+        let after = guard_health(&f.run(&["doctor", "--offline"]));
+        assert_eq!(after, before, "{mode:o}");
+    }
+}
+
+/// The remedy for a record that itself lacks the owner's execute bit: remove the
+/// guard purpose, give the hook the owner's bit, install the purpose again.
+#[cfg(unix)]
+#[test]
+fn removing_and_reinstalling_repairs_a_guard_recorded_without_the_owner_bit() {
+    use std::os::unix::fs::PermissionsExt;
+    for mode in [0o654, 0o645, 0o655] {
+        let f = install_recorded_guard(mode);
+        // `chmod u+x` alone leaves the record at the old mode: a real conflict.
+        for stage in ["pre-commit", "pre-push"] {
+            let hook = f.root.join(".git/hooks").join(stage);
+            fs::set_permissions(&hook, fs::Permissions::from_mode(mode | 0o100)).unwrap();
+        }
+        let conflict = guard_health(&f.run(&["doctor", "--offline"]));
+        assert_eq!(
+            conflict["diagnostic"]["code"], "ownership_conflict",
+            "{conflict}"
+        );
+        for stage in ["pre-commit", "pre-push"] {
+            let hook = f.root.join(".git/hooks").join(stage);
+            fs::set_permissions(&hook, fs::Permissions::from_mode(mode)).unwrap();
+        }
+
+        let removed = f.run(&[
+            "setup",
+            "--agent",
+            "generic",
+            "--remove-hook-purpose",
+            "guard",
+        ]);
+        assert_eq!(removed["exit"], 0, "{mode:o}: {removed}");
+        for stage in ["pre-commit", "pre-push"] {
+            let path = f.root.join(".git/hooks").join(stage);
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode | 0o100)).unwrap();
+        }
+        let installed = f.run(&["setup", "--agent", "generic", "--hook-purpose", "guard"]);
+        assert_eq!(installed["exit"], 0, "{mode:o}: {installed}");
+        for stage in ["pre-commit", "pre-push"] {
+            assert_ne!(mode_of(&f, stage) & 0o100, 0, "{mode:o} {stage}");
+        }
+        let doctor = f.run(&["doctor", "--offline"]);
+        assert_eq!(
+            guard_health(&doctor)["status"],
+            "current",
+            "{mode:o}: {doctor}"
+        );
+    }
+}
+
+/// The same remedy for a guard installed with `guard --install`.
+#[cfg(unix)]
+#[test]
+fn uninstalling_and_reinstalling_repairs_an_independent_guard_recorded_without_the_owner_bit() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = delivery::Fixture::new("github");
+    fs::create_dir_all(f.root.join(".git/hooks")).unwrap();
+    for stage in ["pre-commit", "pre-push"] {
+        fs::write(
+            f.root.join(".git/hooks").join(stage),
+            "#!/bin/sh\necho own\n",
+        )
+        .unwrap();
+    }
+    guard(&f, "--install");
+    for stage in ["pre-commit", "pre-push"] {
+        assert!(set_recorded_hook_mode(&f.root, stage, 0o654) > 0);
+    }
+    let before = guard_health(&f.run(&["doctor", "--offline"]));
+    assert_eq!(before["status"], "unknown", "{before}");
+    assert!(
+        before["diagnostic"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("group or other users"),
+        "{before}"
+    );
+    guard(&f, "--uninstall");
+    for stage in ["pre-commit", "pre-push"] {
+        let hook = f.root.join(".git/hooks").join(stage);
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o754)).unwrap();
+    }
+    guard(&f, "--install");
+    let doctor = f.run(&["doctor", "--offline"]);
+    assert_eq!(guard_health(&doctor)["status"], "current", "{doctor}");
+}
+
+/// When the record holds the owner's bit and the file was changed afterwards,
+/// restoring the recorded mode (`chmod u+x` or the exact record) is enough.
+#[cfg(unix)]
+#[test]
+fn restoring_a_recorded_mode_repairs_a_changed_guard_hook() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = delivery::Fixture::new("github");
+    let installed = f.run(&["setup", "--agent", "generic", "--hook-purpose", "guard"]);
+    assert_eq!(installed["exit"], 0, "{installed}");
+    let hook = f.root.join(".git/hooks/pre-commit");
+    assert_eq!(mode_of(&f, "pre-commit"), 0o755);
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o654)).unwrap();
+    let broken = guard_health(&f.run(&["doctor", "--offline"]));
+    assert_eq!(broken["status"], "unknown", "{broken}");
+    assert!(
+        broken["diagnostic"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("group or other users"),
+        "{broken}"
+    );
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        guard_health(&f.run(&["doctor", "--offline"]))["status"],
+        "current"
+    );
+}
+
+/// A linked worktree that borrows the owner's guard needs hooks Git, run by
+/// their owner, can execute, so a hook only its group or other users may execute is refused.
+#[cfg(unix)]
+#[test]
+fn borrowing_a_guard_refuses_hooks_the_owner_cannot_execute() {
+    use std::os::unix::fs::PermissionsExt;
+    for mode in [0o644, 0o654, 0o645, 0o655] {
+        let f = delivery::Fixture::new("github");
+        let installed = f.run(&["setup", "--agent", "generic", "--hook-purpose", "guard"]);
+        assert_eq!(installed["exit"], 0, "{installed}");
+        let hook = f.root.join(".git/hooks/pre-commit");
+        fs::set_permissions(&hook, fs::Permissions::from_mode(mode)).unwrap();
+        let (_worktree_parent, sibling) = add_linked_worktree(&f.root, "consumer");
+        let borrowed = f
+            .command(&["setup", "--agent", "generic", "--hook-purpose", "guard"])
+            .current_dir(&sibling)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&borrowed.stdout).into_owned()
+            + &String::from_utf8_lossy(&borrowed.stderr);
+        assert!(!borrowed.status.success(), "{mode:o}: {text}");
+        assert!(
+            text.contains("The borrowed guard is not executable."),
+            "{mode:o}: {text}"
+        );
+        assert_eq!(
+            fs::metadata(&hook).unwrap().permissions().mode() & 0o777,
+            mode,
+            "{mode:o}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn typed_install_rollback_is_rejected_without_side_effects_for_plain_and_guard_transactions()
 {
