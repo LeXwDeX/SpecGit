@@ -8,6 +8,7 @@
 use super::*;
 use crate::project_receipt::{ProjectReceipt, decode};
 use std::collections::BTreeSet;
+use std::io::Read;
 
 #[derive(Clone, Debug, Default)]
 pub struct ClaimOptions {
@@ -226,8 +227,18 @@ fn scan_for_recorded_root(
             let bytes: &[u8] = match &snapshot {
                 Some(snapshot) => snapshot.bytes.as_deref().unwrap_or_default(),
                 None => {
-                    owned = std::fs::read(&path)
+                    // Bounded like the size check above: a file that grew after
+                    // its metadata was read is refused, not read without limit.
+                    let mut read = Vec::new();
+                    std::fs::File::open(&path)
+                        .and_then(|file| file.take(limit + 1).read_to_end(&mut read))
                         .map_err(|_| refuse("A SpecGit state file cannot be read."))?;
+                    if read.len() as u64 > limit {
+                        return Err(refuse(
+                            "A SpecGit state file is larger than the claim can verify.",
+                        ));
+                    }
+                    owned = read;
                     &owned
                 }
             };

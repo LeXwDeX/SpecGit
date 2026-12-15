@@ -1421,8 +1421,9 @@ in `retained_migration_backups` (`path`, `sha256` and a note that it still
 records the previous root and serves manual recovery only), so a backup added
 or changed after the preview changes `preview_sha256`; a backup changed after
 planning fails the claim with `concurrent_edit` like the other read
-dependencies. A migration file that is damaged, misnamed, outside `migration/`
-or recorded for another root is unrecognized state and refuses the claim.
+dependencies. A migration file that names the recorded root but is damaged,
+misnamed, outside `migration/` or recorded for another root is unrecognized
+state and refuses the claim.
 
 Any difference is `ownership_conflict` and nothing is written. The inspected
 Skills, guidance files, `AGENTS.override.md`, host settings and Git hooks (content and permissions)

@@ -1342,7 +1342,6 @@ fn a_valid_backup_beside_a_tampered_one_still_blocks_the_claim() {
     });
     let kept = fs::read(&good).unwrap();
     assert_refused_unchanged(&pair, &["setup", "--claim-root", "--dry-run"]);
-    let apply = pair.copy_run(&["setup", "--claim-root", "--expect", &sha]);
-    assert_eq!(apply["ok"], false, "{apply}");
+    assert_refused_unchanged(&pair, &["setup", "--claim-root", "--expect", &sha]);
     assert_eq!(fs::read(&good).unwrap(), kept);
 }
