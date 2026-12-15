@@ -6,6 +6,8 @@ and [release procedure](runtime/distribution/README.md).
 
 # Unreleased
 
+# 2.27.0
+
 - Add an explicit, previewed way to abandon receipt records whose managed assets are provably gone. `specgit setup --forget-missing --dry-run` previews, `specgit setup --forget-missing --expect <preview_sha256>` applies exactly that preview as one native transaction, and the generic `specgit setup --rollback <transaction>` undoes it. Only three kinds of record can be forgotten, and only when this root owns the receipt: a host registration (hooks and read-only permission rules) whose settings file is missing or holds none of them, the setup Git guard receipt when both hooks are missing or hold no SpecGit guard content at the effective hooks path, and Claude's `CLAUDE.md` registration when the file is missing and the shared `AGENTS.md` block is recorded. Anything edited, partly present, unreadable, a symbolic link or not valid refuses with zero writes, listing every finding. It writes only the ownership records, never a project file, removes the matching `context` and `guard` purposes so a later `init`, `setup` or `doctor` does not install them again, and applies the claim's preview, locks, native transaction and doctor rollback. See [forget missing](runtime/REFERENCE.md#forget-missing).
 - **Compatibility changes.**
   - `setup` gains the optional `--forget-missing`; `--expect` now needs `--claim-root` or `--forget-missing`. `--forget-missing` conflicts with the agent, hook, permission, uninstall, rollback and claim selectors. Default `init`, `setup`, `doctor` and `remove`, and `--claim-root` without the new flag, are unchanged.
