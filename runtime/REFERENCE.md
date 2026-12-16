@@ -1470,19 +1470,25 @@ Two runtime situations around kept subscriptions have a fixed recovery, and
 neither needs the claim to relax a check:
 
 - A `specgit watch` still running in the recorded root keeps rewriting its
-  `state.json`. A claim whose preview was taken before such a write fails with
-  `concurrent_edit` and no write, because the kept state changed after planning.
-  Stop that `watch` (including `watch --wait`), then run `--claim-root --dry-run`
-  again and apply the new `preview_sha256`; a `watch` left running in the
-  claimed root afterwards keeps only its own subscriptions.
-- `watch` writes its state through a temporary file beside `state.json` and then
-  renames it. A `watch` killed with `SIGKILL` between the two steps leaves that
-  temporary file, whose content names the recorded root. It is not a
-  `state.json`, so it is unrecognized state and refuses the claim with
-  `ownership_conflict`; the diagnostic names its path. After confirming that no
-  `watch` is running, delete only that leftover file by hand, then repeat
-  `--claim-root --dry-run`. The claim never deletes it and a rollback does not
-  restore it.
+  `state.json`, and so does a refreshing `inbox` or `inbox --ack` for that
+  subscription. A claim whose preview was taken before such a write fails with
+  `concurrent_edit` and no write, because the kept state changed after planning;
+  a claim whose scan meets a write in progress can instead refuse with
+  `ownership_conflict` and name the writer's temporary file, which is gone by
+  the next run. Stop that `watch`, and any `watch --once` or `inbox` refresh
+  for the subscription, then run `--claim-root --dry-run` again and apply the
+  new `preview_sha256`; a `watch` left running in the claimed root afterwards
+  keeps only its own subscriptions.
+- `watch` and `inbox` write the state through a temporary file beside
+  `state.json` and then rename it. A writer that stops without cleanup between
+  the two steps, such as one killed with `SIGKILL`, a crash or a power loss,
+  leaves that temporary file, whose content names the recorded root; an
+  interrupt the CLI handles (Ctrl-C, `SIGTERM` or `SIGHUP`) lets the write
+  finish first. The leftover is not a `state.json`, so it is unrecognized state
+  and refuses the claim with `ownership_conflict`; the diagnostic names its
+  path. After confirming that no `watch` or `inbox` refresh is running, delete
+  only that leftover file by hand, then repeat `--claim-root --dry-run`. The
+  claim never deletes it and a rollback does not restore it.
 
 Any difference is `ownership_conflict` and nothing is written. The inspected
 Skills, guidance files, `AGENTS.override.md`, host settings and Git hooks (content and permissions)
