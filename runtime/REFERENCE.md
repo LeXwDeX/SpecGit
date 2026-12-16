@@ -1399,13 +1399,15 @@ transaction. Before writing it proves, against the re-anchored records, that:
   the independent and the setup guard receipt do not both exist;
 - every recorded Git guard hook, moved into this root, is the hook Git now
   runs (the effective hooks path) and passes the one hook evidence check that
-  `doctor` and `setup` apply, in a fixed order: a supported shell shebang
-  (restore `#!/bin/sh`), then on Unix the owner's execute bit (`chmod u+x`; Git
-  run by the file owner checks only the owner's bit and skips a hook only its
-  group or other users may execute), then the recorded block exactly once. The
+  `doctor` and `setup` apply, in a fixed order: the hook file exists, then a
+  supported shell shebang (restore `#!/bin/sh`), then on Unix the owner's
+  execute bit (`chmod u+x`; Git run by the file owner checks only the owner's
+  bit and skips a hook only its group or other users may execute), then the
+  recorded block exactly once. The
   first failing step is refused as `evidence_rejected` (exit 1), the same code,
   message and remedy `doctor` reports for that hook; the remedy names the
-  checkout and the hook path;
+  checkout and the hook path. A receipt whose recorded block has an invalid
+  format is refused as `ownership_conflict` before the hook is judged;
 - on Unix, a setup guard hook whose transaction history records it without any
   execute bit (for example `0644`) but which now has the owner execute bit is
   accepted only when nothing else differs: the other mode bits, including the
@@ -1794,8 +1796,8 @@ Like any `unknown` check, this blocks `doctor --fix` in that worktree until the
 owner repairs the hook. A setup in a linked worktree that would borrow such a
 guard, and `setup --claim-root`, refuse it the same way; a setup that refreshes
 the hooks it owns still adds a missing owner execute bit itself (below) and
-reports only the shebang finding. Doctor changes nothing and, in the worktree
-that holds the record, judges the evidence before it proves ownership, so the
+reports only the missing-file and shebang findings. Doctor changes nothing and,
+in the worktree that holds the record, judges the evidence before it proves ownership, so the
 remedy covers both causes; a borrowing worktree first needs the owner's record
 to identify the guard, so a shared hook that still carries a guard block that
 record no longer matches reports `ownership_conflict` instead. A hook changed after it was recorded (the

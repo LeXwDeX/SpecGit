@@ -1754,6 +1754,37 @@ fn setup_refuses_to_borrow_a_shared_hook_with_an_unsupported_shebang() {
     }
 }
 
+/// A setup that refreshes its own guard after a recorded hook file was deleted
+/// reports the missing file as `doctor` does, not as a hook without a shebang,
+/// and writes nothing.
+#[cfg(unix)]
+#[test]
+fn setup_refresh_reports_a_deleted_recorded_hook_as_doctor_does() {
+    let f = install_recorded_guard(0o755);
+    let path = f.root.join(".git/hooks/pre-commit");
+    fs::remove_file(&path).unwrap();
+    let before = write_snapshot(&f.root);
+    let refused = run_in(&f, &f.root, &SETUP_GUARD);
+    assert_ne!(refused["exit"], 0, "{refused}");
+    let diagnostic = &refused["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "evidence_rejected", "{refused}");
+    let owner = doctor_guard(&f, &f.root);
+    assert_eq!(
+        diagnostic["message"], owner["diagnostic"]["message"],
+        "{refused}"
+    );
+    assert_eq!(
+        diagnostic["remedy"], owner["diagnostic"]["remedy"],
+        "{refused}"
+    );
+    let message = diagnostic["message"].as_str().unwrap();
+    assert!(
+        message.contains("does not exist") && message.contains(path.to_str().unwrap()),
+        "{refused}"
+    );
+    assert_eq!(write_snapshot(&f.root), before, "setup wrote");
+}
+
 /// A borrower whose other shared hook no longer matches the owner's record still
 /// reports `ownership_conflict`, even when the first hook is not runnable.
 #[cfg(unix)]

@@ -266,7 +266,11 @@ fn insert_after_shebang(
     if before.is_empty() {
         return Ok(format!("#!/bin/sh\n{block}"));
     }
-    hook_shebang(site, before)?;
+    // The hook is the user's own, not a guard yet: there is no owner worktree to
+    // repair it in, and rewriting its first line could break the user's script.
+    if let Some(problem) = shebang_problem(before) {
+        return Err(site.foreign_shebang(problem));
+    }
     let split = before.find('\n').map_or(before.len(), |index| index + 1);
     let newline = if before[..split].ends_with('\n') {
         ""
@@ -458,14 +462,17 @@ pub(crate) async fn plan_named_with_executable(
         let exact_generated = old.is_some_and(|old| before == format!("#!/bin/sh\n{}", old.block));
         let (after, created) = if let Some(old) = old {
             if !uninstall {
-                hook_shebang(
-                    HookSite {
-                        owner: &root,
-                        stage,
-                        path: &path,
-                    },
-                    before,
-                )?;
+                let site = HookSite {
+                    owner: &root,
+                    stage,
+                    path: &path,
+                };
+                // A recorded hook that is gone is reported as `doctor` reports it,
+                // not as a hook without a shebang.
+                if change.before.bytes.is_none() {
+                    return Err(site.missing());
+                }
+                hook_shebang(site, before)?;
             }
             if before.matches(&old.block).count() != 1 {
                 return Err(rejected(
@@ -1753,6 +1760,15 @@ impl HookSite<'_> {
         )
     }
 
+    /// The first line of an existing hook that holds no guard yet is not one the
+    /// guard can wrap. The hook is the user's own, so nothing names an owner.
+    fn foreign_shebang(&self, problem: &str) -> Diagnostic {
+        self.finding(
+            &format!("The existing {} {problem}", self.describe()),
+            "Nothing was changed. The guard is inserted only into an empty hook or a shell script whose first line it can wrap (for example `#!/bin/sh`). Keep that hook as it is and call it from a shell hook (for example a `#!/bin/sh` wrapper that runs the original script), or move it aside, then rerun the command that reported this.",
+        )
+    }
+
     fn not_utf8(&self) -> Diagnostic {
         self.finding(
             &format!(
@@ -1908,6 +1924,13 @@ pub(crate) fn rebased_receipts(
             if moved != hook_root.join(stage) {
                 return Err(refuse(
                     "A recorded Git hook no longer matches the effective hooks path of this checkout.",
+                ));
+            }
+            // A receipt whose recorded block is not a guard block proves nothing
+            // about the hook; `health_plan` refuses it before judging the hook.
+            if !valid_block(stage, &hook.block) {
+                return Err(refuse(
+                    "The recorded Git guard receipt holds a hook block with an invalid format.",
                 ));
             }
             let current_hook = Snapshot::read(&moved)?;
@@ -2550,7 +2573,7 @@ async fn setup_plan_inner(
                 .get(stage)
                 .ok_or_else(|| rejected("The guard owner inventory is incomplete."))?;
             let current = Snapshot::read(&hooks.join(stage))?;
-            if expected.path != hooks.join(stage) {
+            if expected.path != hooks.join(stage) || !valid_block(stage, &expected.block) {
                 return Err(rejected("The borrowed guard is changed or incomplete."));
             }
             // The evidence is judged as `doctor` judges it, so a guard that
