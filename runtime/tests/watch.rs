@@ -360,6 +360,33 @@ fn finish_watcher(child: &mut WatchProcess) {
     }
 }
 
+/// The observer's budget in whole seconds as it recorded it in its lease. The
+/// applied timeout is read from the persisted lease, not measured against a
+/// wall clock, so scheduling delay cannot change it.
+fn leased_budget_seconds(child: &mut WatchProcess) -> u64 {
+    loop {
+        let state = watch_store::read(&child.identity).unwrap();
+        if let Some(lease) = state
+            .as_ref()
+            .and_then(|s| s.lease.as_ref())
+            .filter(|l| l.pid == child.id())
+        {
+            return lease.deadline - lease.started_at;
+        }
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the observer exited before it recorded a lease: {}",
+            child.diagnostic()
+        );
+        assert!(
+            child.within_budget(state.as_ref()),
+            "{}",
+            child.diagnostic()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn terminal_poll_fully_verifies_merged_and_closed_requests() {
     for provider in ["github", "gitlab"] {
@@ -442,7 +469,6 @@ fn gitlab_locked_transition_refreshes_then_completes_after_merge() {
 
 #[test]
 fn gitlab_locked_transition_can_return_open_without_a_terminal_event() {
-    use std::time::{Duration, Instant};
     let f = fixture("gitlab");
     let mut child = polling(&f, "gitlab-locked-then-open");
     wait_for_poll(&f, &mut child, 1);
@@ -453,7 +479,6 @@ fn gitlab_locked_transition_can_return_open_without_a_terminal_event() {
     assert_eq!(locked.state, EventState::Unknown);
     assert!(locked.reason.contains("unsupported_operation"));
     f.edit(|s| s["requests"][0]["state"] = json!("opened"));
-    let started = Instant::now();
     loop {
         let state = watch_store::read(&child.identity).unwrap().unwrap();
         if state.events.last().is_some_and(|event| {
@@ -471,12 +496,8 @@ fn gitlab_locked_transition_can_return_open_without_a_terminal_event() {
             "a lock returning to open stopped the watch: {}",
             child.diagnostic()
         );
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "{}",
-            child.diagnostic()
-        );
-        std::thread::sleep(Duration::from_millis(10));
+        assert!(child.within_budget(Some(&state)), "{}", child.diagnostic());
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let state = watch_store::read(&child.identity).unwrap().unwrap();
     let event = state.events.last().unwrap();
@@ -784,8 +805,6 @@ fn watch_action_kinds_match_the_report_schema() {
 
 #[test]
 fn watch_uses_project_observation_defaults_when_cli_values_are_omitted() {
-    use std::time::{Duration, Instant};
-
     let f = acceptance::fixture_with_observation(
         "github",
         "observation:\n  poll_seconds: 1\n  max_wait_seconds: 4\n  notify: []\n",
@@ -807,24 +826,22 @@ fn watch_uses_project_observation_defaults_when_cli_values_are_omitted() {
         &identity,
         "project-observation-defaults",
     );
-    let started = Instant::now();
-    let deadline = started + Duration::from_secs(15);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break Some(status);
-        }
-        if Instant::now() >= deadline {
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    };
-    assert!(
-        status.is_some(),
+    // The applied `max_wait_seconds` is the lease's own window; the child then
+    // times out by itself, bounded by that lease, so no wall-clock threshold
+    // here depends on how fast the machine schedules it.
+    assert_eq!(
+        leased_budget_seconds(&mut child),
+        4,
         "project max_wait_seconds was not applied: {}",
         child.diagnostic()
     );
-    assert_eq!(status.unwrap().code(), Some(3), "{}", child.diagnostic());
-    assert!(started.elapsed() < Duration::from_secs(12));
+    finish_watcher(&mut child);
+    assert_eq!(
+        child.try_wait().unwrap().unwrap().code(),
+        Some(3),
+        "{}",
+        child.diagnostic()
+    );
     assert!(
         request_reads(&f) >= before + 2,
         "poll_seconds was not applied"
@@ -843,8 +860,6 @@ fn watch_uses_project_observation_defaults_when_cli_values_are_omitted() {
 
 #[test]
 fn explicit_watch_values_override_project_observation_defaults() {
-    use std::time::{Duration, Instant};
-
     let f = acceptance::fixture_with_observation(
         "github",
         "observation:\n  poll_seconds: 5\n  max_wait_seconds: 20\n  notify: []\n",
@@ -870,24 +885,19 @@ fn explicit_watch_values_override_project_observation_defaults() {
         &identity,
         "explicit-observation-overrides",
     );
-    let started = Instant::now();
-    let deadline = started + Duration::from_secs(12);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break Some(status);
-        }
-        if Instant::now() >= deadline {
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    };
-    assert!(
-        status.is_some(),
+    assert_eq!(
+        leased_budget_seconds(&mut child),
+        2,
         "explicit timeout_seconds was not applied: {}",
         child.diagnostic()
     );
-    assert_eq!(status.unwrap().code(), Some(3), "{}", child.diagnostic());
-    assert!(started.elapsed() < Duration::from_secs(10));
+    finish_watcher(&mut child);
+    assert_eq!(
+        child.try_wait().unwrap().unwrap().code(),
+        Some(3),
+        "{}",
+        child.diagnostic()
+    );
     assert_eq!(f.writes(), writes);
     assert_eq!(
         watch_store::read(&identity)
@@ -2094,16 +2104,12 @@ fn retention_expiry_and_full_outbox_preserve_explicit_receipt_semantics() {
 #[cfg(unix)]
 #[test]
 fn process_death_releases_lease_and_resume_rereads_before_delivery() {
-    use std::{
-        process::Stdio,
-        time::{Duration, Instant},
-    };
     let f = fixture("github");
     let initial = f.run(&watch("lifecycle"));
     let identity: Identity =
         serde_json::from_value(initial["evidence"]["subscription"].clone()).unwrap();
-    let mut child = f
-        .native_command(&[
+    let mut child = WatchProcess::spawn(
+        f.native_command(&[
             "watch",
             "--request",
             "41",
@@ -2113,22 +2119,26 @@ fn process_death_releases_lease_and_resume_rereads_before_delivery() {
             "lifecycle",
             "--poll-seconds",
             "15",
-        ])
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    let start = Instant::now();
+        ]),
+        &identity,
+        "process-death",
+    );
     loop {
-        if watch_store::read(&identity)
-            .unwrap()
-            .unwrap()
+        let state = watch_store::read(&identity).unwrap().unwrap();
+        if state
             .lease
+            .as_ref()
             .is_some_and(|lease| lease.pid == child.id() && lease.polls_completed > 0)
         {
             break;
         }
-        assert!(start.elapsed() < Duration::from_secs(5));
-        std::thread::sleep(Duration::from_millis(10));
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "{}",
+            child.diagnostic()
+        );
+        assert!(child.within_budget(Some(&state)), "{}", child.diagnostic());
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let duplicate = f.run(&watch("lifecycle"));
     assert_eq!(duplicate["diagnostics"][0]["code"], "lock_busy");
@@ -2141,13 +2151,10 @@ fn process_death_releases_lease_and_resume_rereads_before_delivery() {
 #[cfg(unix)]
 #[test]
 fn cancellation_records_intent_and_reaps_the_owned_native_child() {
-    use std::{
-        process::Stdio,
-        time::{Duration, Instant},
-    };
+    use std::{process::Stdio, time::Duration};
     let f = fixture("github");
     f.edit(|s| s["read_failure"] = json!("hang"));
-    let child = f
+    let mut child = f
         .command(&[
             "watch",
             "--request",
@@ -2160,12 +2167,16 @@ fn cancellation_records_intent_and_reaps_the_owned_native_child() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let start = Instant::now();
+    // The observer records the hanging reader's pid before it can finish, and it
+    // ends by its own budget at the latest; waiting for that fact needs no clock.
     let reader = loop {
         if let Some(pid) = f.state()["hanging_reader_pid"].as_u64() {
             break pid;
         }
-        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the observer ended before its native read hung"
+        );
         std::thread::sleep(Duration::from_millis(10));
     };
     // SAFETY: the PID belongs to the child spawned by this test.
@@ -2299,12 +2310,12 @@ fn native_neutral_failure_and_running_results_remain_distinct() {
     }
 }
 
+/// How long the process fixture's hanging `git` sleeps if nothing ends it.
+const HANGING_GIT_SLEEP: std::time::Duration = std::time::Duration::from_secs(120);
+
 #[test]
 fn final_local_revalidation_is_bounded_and_leaves_a_resumable_receipt() {
-    use std::{
-        fs,
-        time::{Duration, Instant},
-    };
+    use std::{fs, time::Instant};
     let f = fixture("github");
     f.edit(|s| {
         s["calls"] = json!([]);
@@ -2348,8 +2359,11 @@ fn final_local_revalidation_is_bounded_and_leaves_a_resumable_receipt() {
     let out = command.output().unwrap();
     let result: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(result["status"], "timed_out", "{result}");
+    // The hanging Git fixture sleeps for 120 seconds. An observer that waited for
+    // it returned after that sleep; one that killed it at its one-second deadline
+    // returned long before, however slowly a loaded machine schedules the kill.
     assert!(
-        start.elapsed() < Duration::from_secs(10),
+        start.elapsed() < HANGING_GIT_SLEEP / 2,
         "Final local Git escaped observer deadline: {:?}",
         start.elapsed()
     );
@@ -2456,14 +2470,13 @@ fn explicit_watch_offers_fresh_events_and_allowed_hooks_only_recover_unverified_
 
 #[test]
 fn ordinary_local_edits_supersede_the_assessment_without_losing_the_live_subscription() {
-    use std::{
-        fs,
-        time::{Duration, Instant},
-    };
+    use std::{fs, time::Duration};
     let f = fixture("github");
     let first = f.run(&watch("lifecycle"));
     let identity: Identity =
         serde_json::from_value(first["evidence"]["subscription"].clone()).unwrap();
+    // The watch ends by the test's own kill once the edit is observed; its budget
+    // is only a backstop and must not expire first on a slow machine.
     let mut child = WatchProcess::spawn(
         f.native_command(&[
             "watch",
@@ -2476,29 +2489,24 @@ fn ordinary_local_edits_supersede_the_assessment_without_losing_the_live_subscri
             "--poll-seconds",
             "1",
             "--timeout-seconds",
-            "30",
+            "300",
         ]),
         &identity,
         "ordinary-local-edits",
     );
-    let started = Instant::now();
     loop {
         let state = watch_store::read(&identity).unwrap().unwrap();
         if state
             .lease
+            .as_ref()
             .is_some_and(|l| l.pid == child.id() && l.polls_completed > 0)
         {
             break;
         }
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "{}",
-            child.diagnostic()
-        );
+        assert!(child.within_budget(Some(&state)), "{}", child.diagnostic());
         std::thread::sleep(Duration::from_millis(10));
     }
     fs::write(f.root.join("new-file"), "ordinary local edit").unwrap();
-    let started = Instant::now();
     loop {
         let state = watch_store::read(&identity).unwrap().unwrap();
         if state.events.iter().any(|e| {
@@ -2511,11 +2519,7 @@ fn ordinary_local_edits_supersede_the_assessment_without_losing_the_live_subscri
             "Observer exited after an ordinary edit: {}",
             child.diagnostic()
         );
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "{}",
-            child.diagnostic()
-        );
+        assert!(child.within_budget(Some(&state)), "{}", child.diagnostic());
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(child.try_wait().unwrap().is_none());
@@ -2972,7 +2976,6 @@ fn scheduling_windows_remain_pending_and_unknown_statuses_remain_retryable() {
 fn persistent_unknown_checks_end_with_an_action_before_the_deadline() {
     let f = fixture("gitlab");
     f.edit(|s| s["read_routes"]["projects/7/pipelines/71"]["status"] = json!("future_status"));
-    let started = std::time::Instant::now();
     let result = f.run(&[
         "watch",
         "--request",
@@ -2982,14 +2985,13 @@ fn persistent_unknown_checks_end_with_an_action_before_the_deadline() {
         "--goal",
         "checks",
         "--timeout-seconds",
-        "30",
+        "300",
         "--poll-seconds",
         "1",
     ]);
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(30),
-        "unknown checks did not stop before the deadline: {result}"
-    );
+    // Three unknown observations end the watch; the budget is only a backstop,
+    // sized so that slow polls cannot reach it first. Reaching it would report
+    // `timed_out`, so `unknown` proves the observations ended the watch.
     assert_eq!(result["status"], "unknown", "{result}");
     assert_eq!(result["exit"], 3, "{result}");
     assert_eq!(
