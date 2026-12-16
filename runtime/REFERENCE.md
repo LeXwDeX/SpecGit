@@ -1830,7 +1830,11 @@ where `doctor` reports the execute bit first. Doctor changes nothing and,
 in the worktree that holds the record, judges the evidence before it proves ownership, so the
 remedy covers both causes; a borrowing worktree first needs the owner's record
 to identify the guard, so a shared hook that still carries a guard block that
-record no longer matches reports `ownership_conflict` instead. A hook changed after it was recorded (the
+record no longer matches reports `ownership_conflict` instead. A setup in a
+borrowing worktree does not report that case the same way: it exits 1 with
+`evidence_rejected`, the generic "An unowned SpecGit Git-hook marker already
+exists." text when that hook is `pre-commit`, otherwise the finding for the
+first hook that fails the owner's record. A hook changed after it was recorded (the
 record holds the owner's execute bit) is repaired by restoring the recorded
 mode, for example `chmod u+x` when only the owner's execute bit was removed.
 A record that itself lacks the owner's execute bit (left by an earlier version)
