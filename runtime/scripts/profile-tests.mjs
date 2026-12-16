@@ -18,8 +18,9 @@ const output = path.resolve(values.output);
 assert(!existsSync(output), 'Select a fresh evidence directory.');
 mkdirSync(output, { recursive: true });
 const started = performance.now();
-// Stay below the CI profile step limit (20 minutes) so the retained profile and
-// test accounting are written before the runner cancels the step.
+// The non-Windows deadline stays below the CI profile step limit (20 minutes) so
+// the retained profile and test accounting are written before the runner
+// cancels the step. Windows is not part of CI.
 const deadline = started + (process.platform === 'win32' ? 90 : 18) * 60 * 1000;
 function run(executable, args, env = process.env) {
   const start = performance.now();
@@ -47,7 +48,13 @@ for (const artifact of artifacts.sort((a, b) => a.target.src_path.localeCompare(
   const source = path.relative(process.cwd(), artifact.target.src_path).split(path.sep).join('/');
   assert(!source.startsWith('../'), 'A test source must belong to this crate.');
   const list = run(artifact.executable, ['--list']);
-  assert.equal(list.status, 0, 'Test enumeration failed: ' + source);
+  // After the deadline every child gets a 1 ms timeout. Record the failed
+  // enumeration instead of aborting so profile.json is still written.
+  if (list.status !== 0 || list.error) {
+    process.stderr.write(`Test enumeration failed: ${source} (${list.error?.code ?? 'exit ' + list.status})\n`);
+    suites.push({ source, name: artifact.target.name, milliseconds: 0, enumeration_milliseconds: list.milliseconds, exit: list.status, error: list.error?.code ?? 'ENUMERATION_FAILED', passed: false, counts: null, tests: [] });
+    continue;
+  }
   const names = list.stdout.split(/\r?\n/).filter(line => line.endsWith(': test')).map(line => line.slice(0, -6)).sort();
   assert.equal(new Set(names).size, names.length, 'Duplicate test name in ' + source);
   const threads = libtestThreads(process.platform, source);
