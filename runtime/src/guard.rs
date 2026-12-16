@@ -798,25 +798,45 @@ pub async fn health_plan(
         // instead of "no guard ownership".
         reject_foreign_custody(process, &root, "git_guard_health").await?;
         let hook_root = config::worktree::hooks(process, &root).await?;
+        // Prove the owner of every marked hook first: without the owner's record a
+        // borrowing worktree cannot identify the guard, so `ownership_conflict` on
+        // either hook takes precedence over a runnability finding on the other.
+        let mut borrowed = Vec::new();
         for stage in ["pre-commit", "pre-push"] {
             let path = hook_root.join(stage);
             let snapshot = Snapshot::read(&path)?;
-            let Some(contents) = snapshot.bytes else {
+            let Some(contents) = snapshot.bytes.as_deref() else {
                 continue;
             };
             let marker = b"specgit-v2:pre-";
-            if contents.windows(marker.len()).any(|part| part == marker)
-                && owner(process, &root, &path).await?.is_none()
-            {
-                return Err(Diagnostic::new(
-                    Code::OwnershipConflict,
-                    "git_guard_health",
-                    &format!(
-                        "The Git hook {} contains a SpecGit marker but this worktree has no guard ownership receipt.",
-                        path.display()
-                    ),
-                    "Preserve the hook and recover its ownership receipt or inspect the owning sibling worktree before making changes.",
-                ));
+            if contents.windows(marker.len()).any(|part| part == marker) {
+                let Some(owner_root) = owner(process, &root, &path).await? else {
+                    return Err(Diagnostic::new(
+                        Code::OwnershipConflict,
+                        "git_guard_health",
+                        &format!(
+                            "The Git hook {} contains a SpecGit marker but this worktree has no guard ownership receipt.",
+                            path.display()
+                        ),
+                        "Preserve the hook and recover its ownership receipt or inspect the owning sibling worktree before making changes.",
+                    ));
+                };
+                borrowed.push((stage, path, snapshot, owner_root));
+            }
+        }
+        // A borrowed guard runs through the shared hook: Git skips it here
+        // exactly when it skips it in the owner's worktree.
+        for (stage, path, snapshot, owner_root) in borrowed {
+            if !runnable_hook(&snapshot) {
+                let mut skipped = hook_not_runnable(stage, &path, &snapshot);
+                if owner_root != root {
+                    skipped.remedy = format!(
+                        "This worktree borrows the guard that {} owns; run the repair there. {}",
+                        owner_root.display(),
+                        skipped.remedy
+                    );
+                }
+                return Err(skipped);
             }
         }
         return Ok(None);
@@ -1648,9 +1668,11 @@ fn executable_only_by_others(snapshot: &Snapshot) -> bool {
     }
 }
 
-/// The remedy for a hook without the owner's execute bit. Doctor runs this check
-/// before it proves ownership, so it covers both causes: a hook changed after it
-/// was recorded, and a record that never had the owner's bit.
+/// The remedy for a hook without the owner's execute bit. In the worktree that
+/// holds the record, doctor runs this check before it proves ownership, so it
+/// covers both causes: a hook changed after it was recorded, and a record that
+/// never had the owner's bit. A borrowing worktree proves the owner's record
+/// first and prefixes the owner's worktree to this remedy.
 const OWNER_EXECUTE_REMEDY: &str = "Git run by the hook's owner needs the owner's execute bit. If the hook was changed after SpecGit recorded it, restore its recorded mode on that file (`chmod u+x` when only the owner's execute bit was removed). If the record itself lacks the owner's execute bit (left by an older version; for a guard set up with `specgit setup`, `chmod u+x` alone then reports `ownership_conflict`), first put that file back at its recorded mode (for example undo an earlier `chmod u+x` with `chmod u-x`), then run `specgit setup --hook-purpose guard` in the worktree that owns the guard (once the guard is in shared custody, in any worktree that uses it): it adds the owner's execute bit and records it in the same transaction. For a guard installed with `specgit guard --install`, `chmod u+x` on that file or `specgit guard --install` is enough. Nothing was changed.";
 
 /// The diagnostic for a recorded hook that Git would not run.

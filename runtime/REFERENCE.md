@@ -1757,12 +1757,20 @@ set: `0644`, `0654`, `0645` and `0655` are not, `0744`, `0755` and `0775` are.
 `doctor` reports a recorded hook that is
 not runnable as an `unknown` guard check with an `error` diagnostic that names
 the hook and, for a group- or other-only execute bit, says Git run by the file
-owner will skip it; a setup in a linked worktree that would borrow such
-a guard, and `setup --claim-root`, refuse it the same way. Doctor changes
-nothing and judges runnability before it proves ownership, so the remedy covers
-both causes. A hook changed after it was recorded (the record holds the owner's
-execute bit) is repaired by restoring the recorded mode, for example `chmod u+x`
-when only the owner's execute bit was removed.
+owner will skip it. `doctor` in a linked worktree that borrows the guard of
+another worktree (it has no receipt of its own, and the shared hooks carry a
+guard block that a sibling worktree's guard record proves) judges the shared
+hook the same way and reports the same diagnostic; its remedy adds that the
+repair is made in the worktree that owns the guard. Like any `unknown` check,
+this blocks `doctor --fix` in that worktree until the owner repairs the hook. A
+setup in a linked worktree that would borrow such a guard, and
+`setup --claim-root`, refuse it the same way. Doctor changes nothing and, in the
+worktree that holds the record, judges runnability before it proves ownership,
+so the remedy covers both causes; a borrowing worktree first needs the owner's
+record to identify the guard, so a shared hook that record no longer matches
+reports `ownership_conflict` instead. A hook changed after it was recorded (the
+record holds the owner's execute bit) is repaired by restoring the recorded
+mode, for example `chmod u+x` when only the owner's execute bit was removed.
 A record that itself lacks the owner's execute bit (left by an earlier version)
 differs from the file after `chmod u+x` alone and ends in `ownership_conflict`:
 with the file back at its recorded mode (for example undo an earlier
