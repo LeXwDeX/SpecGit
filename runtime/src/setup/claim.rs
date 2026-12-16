@@ -141,13 +141,14 @@ fn is_subscription_state(bytes: &[u8], key: &str, recorded: &Path, current: &Pat
     let Ok(value) = crate::input::json(bytes, crate::declaration::MAX_BYTES, 24) else {
         return false;
     };
-    // The same typed shape `watch` itself reads: an added, missing or edited
-    // field is a damaged state, not a subscription record.
+    // The same typed shape and bounds `watch` itself reads: an added, missing or
+    // edited field, or a state `watch` would reject, is a damaged state, not a
+    // subscription record.
     let Ok(state) = serde_json::from_value::<crate::watch_store::State>(value) else {
         return false;
     };
     let identity = &state.identity;
-    state.version == 2
+    crate::watch_store::validate(&state, identity).is_ok()
         && identity.key() == key
         && (identity.worktree == recorded || identity.worktree == current)
 }

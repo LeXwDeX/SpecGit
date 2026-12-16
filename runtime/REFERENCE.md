@@ -1447,16 +1447,21 @@ A `specgit watch` subscription made in the recorded root leaves
 names that worktree. It is the subscription's own record, not ownership proof,
 and the claim neither rewrites nor deletes it. The claim keeps it byte for byte
 instead of refusing when the directory name is 64 lowercase hexadecimal digits,
-the file is a regular file named `state.json`, its JSON is a version 2 state
-with only the fields `watch` records (so `events` is a list) whose `identity`
-hashes to that directory name, and whose `identity.worktree` is the recorded or the
-current root (at most the declaration size limit). The preview lists each kept
+the file is a regular file named `state.json` within the declaration size limit,
+its JSON is a version 2 state with only the fields `watch` records (so `events`
+is a list) that also passes the bounds `watch` checks when it reads a state,
+whose `identity` hashes to that directory name, and whose `identity.worktree` is
+the recorded or the current root. The preview lists each kept
 state in `retained_subscriptions` (`path`, `sha256` and a note), so a subscription
 added or changed after the preview changes `preview_sha256`, and one changed
 after planning fails the claim with `concurrent_edit` like the other read
 dependencies; rolling the claim back leaves it alone. A subscription is not
 moved to the new root: `watch` in the claimed root keeps its own subscriptions,
-and the kept state remains inert. Anything else in the state directory that
+and the kept state remains inert. It still counts toward the 128 subscriptions
+one state directory holds: once they are taken, starting a new `watch`
+subscription fails with `output_limit` while existing ones keep working.
+Neither the claim nor `watch` removes a kept state; when its subscription is no
+longer needed, delete its `subscriptions/<key>` directory by hand. Anything else in the state directory that
 names the recorded root, such as a damaged or edited state, another file
 beside it, a misnamed or nested one, or a symbolic link, is unrecognized state
 and refuses the claim with `ownership_conflict` and no write.

@@ -1861,6 +1861,11 @@ fn an_unrecognized_subscription_layout_still_blocks_the_claim() {
         ("events are not a list", |state| {
             edit_state(state, |value| value["events"] = json!("none"));
         }),
+        ("typed but outside the bounds watch reads", |state| {
+            edit_state(state, |value| {
+                value["acknowledged_feedback"] = json!("short");
+            });
+        }),
         ("unknown identity field", |state| {
             edit_state(state, |value| value["identity"]["extra"] = json!(1));
         }),
