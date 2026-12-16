@@ -463,6 +463,19 @@ fn install_validates_shebang_and_preserves_unsupported_hooks() {
         let result = manage(temp.path(), "--install");
         assert!(!result.status.success(), "accepted {shell}: {result:?}");
         assert_eq!(fs::read_to_string(&hook).unwrap(), original);
+        // The hook is the user's own: no guard owner exists yet, and the remedy
+        // must not ask to rewrite the first line of the user's script.
+        let report = format!(
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(report.contains("pre-commit hook"), "{shell}: {report}");
+        assert!(!report.contains("owns the guard"), "{shell}: {report}");
+        assert!(
+            !report.contains("Restore the first line"),
+            "{shell}: {report}"
+        );
     }
     for shebang in [
         "#!/usr/bin/env -S bash -c",

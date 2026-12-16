@@ -222,10 +222,20 @@ fn first_code(report: &Value) -> &str {
 }
 
 fn assert_refused_unchanged(pair: &Pair, args: &[&str]) {
+    assert_refused_unchanged_as(pair, args, "ownership_conflict");
+}
+
+/// A recorded Git hook that fails the shared hook evidence check (shebang, the
+/// owner's execute bit, recorded block) is `evidence_rejected`, as in `doctor`.
+fn assert_hook_evidence_refused(pair: &Pair, args: &[&str]) {
+    assert_refused_unchanged_as(pair, args, "evidence_rejected");
+}
+
+fn assert_refused_unchanged_as(pair: &Pair, args: &[&str], code: &str) {
     let before = tree(&pair.copy);
     let report = pair.copy_run(args);
     assert_eq!(report["ok"], false, "{report}");
-    assert_eq!(first_code(&report), "ownership_conflict", "{report}");
+    assert_eq!(first_code(&report), code, "{report}");
     assert_eq!(before, tree(&pair.copy), "refusal must write nothing");
 }
 
@@ -579,11 +589,13 @@ fn edited_managed_assets_are_refused_with_zero_writes() {
         let before = tree(&pair.copy);
         let preview = pair.copy_run(&["setup", "--claim-root", "--dry-run"]);
         assert_eq!(preview["ok"], false, "{name}: {preview}");
-        assert_eq!(
-            first_code(&preview),
-            "ownership_conflict",
-            "{name}: {preview}"
-        );
+        // The recorded Git hook is judged as hook evidence, as `doctor` judges it.
+        let code = if name == "git guard hook" {
+            "evidence_rejected"
+        } else {
+            "ownership_conflict"
+        };
+        assert_eq!(first_code(&preview), code, "{name}: {preview}");
         let apply = pair.copy_run(&["setup", "--claim-root", "--expect", &sha]);
         assert_eq!(apply["ok"], false, "{name}: {apply}");
         assert_eq!(
@@ -692,16 +704,24 @@ fn a_git_hook_without_execute_permission_blocks_the_claim_until_restored() {
             vec!["setup", "--claim-root", "--dry-run"],
             vec!["setup", "--claim-root", "--expect", sha.as_str()],
         ] {
-            assert_refused_unchanged(&pair, &args);
+            assert_hook_evidence_refused(&pair, &args);
             let report = pair.copy_run(&args);
             let diagnostic = &report["diagnostics"][0];
             let message = diagnostic["message"].as_str().unwrap();
             assert!(
-                message.contains(stage) && message.contains("not executable"),
+                message.contains(stage) && message.contains("not executable by its owner"),
                 "{stage}: {report}"
             );
+            let remedy = diagnostic["remedy"].as_str().unwrap();
+            assert!(remedy.contains("chmod u+x"), "{stage}: {report}");
             assert!(
-                diagnostic["remedy"].as_str().unwrap().contains("chmod +x"),
+                remedy.contains(pair.copy.to_str().unwrap()) && remedy.contains(stage),
+                "the remedy names the owner worktree and the hook: {stage}: {report}"
+            );
+            // The copy is where this hook is repaired, as the step below does.
+            assert!(
+                remedy.contains("that copy is the worktree named above")
+                    && remedy.contains("then preview the claim again"),
                 "{stage}: {report}"
             );
         }
@@ -730,13 +750,13 @@ fn a_git_hook_only_other_users_can_execute_blocks_the_claim_until_the_owner_can(
             vec!["setup", "--claim-root", "--dry-run"],
             vec!["setup", "--claim-root", "--expect", sha.as_str()],
         ] {
-            assert_refused_unchanged(&pair, &args);
+            assert_hook_evidence_refused(&pair, &args);
             let report = pair.copy_run(&args);
             let diagnostic = &report["diagnostics"][0];
             let message = diagnostic["message"].as_str().unwrap();
             assert!(
                 message.contains("pre-push")
-                    && message.contains("not executable by its owner")
+                    && message.contains("group or other users")
                     && message.contains("Git run by the file owner"),
                 "{drifted:o}: {report}"
             );
@@ -986,11 +1006,17 @@ fn any_other_permission_difference_on_a_recorded_hook_still_blocks_the_claim() {
             vec!["setup", "--claim-root", "--dry-run"],
             vec!["setup", "--claim-root", "--expect", sha.as_str()],
         ] {
-            assert_refused_unchanged(&pair, &args);
+            // A hook Git would skip is hook evidence; every other difference is
+            // the ownership proof of the recorded history.
+            if label == "group execute only" {
+                assert_hook_evidence_refused(&pair, &args);
+            } else {
+                assert_refused_unchanged(&pair, &args);
+            }
             let report = pair.copy_run(&args);
             let message = report["diagnostics"][0]["message"].as_str().unwrap();
             let expected = if label == "group execute only" {
-                "not executable by its owner"
+                "group or other users"
             } else {
                 "Recorded permissions do not match"
             };
@@ -1027,17 +1053,19 @@ fn a_git_hook_with_a_non_shell_shebang_blocks_the_claim_until_restored() {
             vec!["setup", "--claim-root", "--dry-run"],
             vec!["setup", "--claim-root", "--expect", sha.as_str()],
         ] {
-            assert_refused_unchanged(&pair, &args);
+            assert_hook_evidence_refused(&pair, &args);
             let report = pair.copy_run(&args);
             let diagnostic = &report["diagnostics"][0];
             let message = diagnostic["message"].as_str().unwrap();
             assert!(
-                message.contains(stage) && message.contains("shebang"),
+                message.contains(stage) && message.contains("not a supported shell script"),
                 "{stage}: {report}"
             );
+            let remedy = diagnostic["remedy"].as_str().unwrap();
+            assert!(remedy.contains("#!/bin/sh"), "{stage}: {report}");
             assert!(
-                diagnostic["remedy"].as_str().unwrap().contains("#!/bin/sh"),
-                "{stage}: {report}"
+                remedy.contains(pair.copy.to_str().unwrap()) && remedy.contains(stage),
+                "the remedy names the owner worktree and the hook: {stage}: {report}"
             );
         }
 
@@ -1116,6 +1144,42 @@ fn a_setup_guard_receipt_with_an_edited_generation_blocks_the_claim_until_restor
     assert_eq!(claimed["ok"], true, "{claimed}");
     let doctor = pair.copy_run(&["doctor", "--offline"]);
     assert_eq!(doctor["ok"], true, "{doctor}");
+}
+
+#[test]
+fn an_invalid_guard_receipt_block_is_refused_before_any_hook_is_judged() {
+    let pair = Pair::new();
+    let sha = pair.preview();
+    let path = pair.copy.join(".git/specgit-v2/setup-guard-hooks.json");
+    let original = fs::read(&path).unwrap();
+    let mut value: Value = serde_json::from_slice(&original).unwrap();
+    value["hooks"]["pre-push"]["block"] = Value::String("not a guard block\n".into());
+    fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    // The hook judged first is damaged too; the invalid receipt still wins.
+    let hook = pair.copy.join(".git/hooks/pre-commit");
+    let aside = pair.copy.join(".git/hooks/pre-commit.aside");
+    fs::rename(&hook, &aside).unwrap();
+
+    for args in [
+        vec!["setup", "--claim-root", "--dry-run"],
+        vec!["setup", "--claim-root", "--expect", sha.as_str()],
+    ] {
+        assert_refused_unchanged(&pair, &args);
+        let report = pair.copy_run(&args);
+        assert_eq!(report["exit"], 3, "{report}");
+        assert!(
+            report["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("invalid format"),
+            "{report}"
+        );
+    }
+
+    fs::rename(&aside, &hook).unwrap();
+    fs::write(&path, &original).unwrap();
+    let claimed = pair.copy_run(&["setup", "--claim-root", "--expect", &pair.preview()]);
+    assert_eq!(claimed["ok"], true, "{claimed}");
 }
 
 #[test]
@@ -1964,4 +2028,176 @@ fn a_valid_subscription_beside_a_tampered_backup_still_blocks_the_claim() {
     assert_refused_unchanged(&pair, &["setup", "--claim-root", "--dry-run"]);
     assert_refused_unchanged(&pair, &["setup", "--claim-root", "--expect", &sha]);
     assert_eq!(fs::read(&state).unwrap(), kept);
+}
+
+/// Damage a recorded hook the same way (bytes and mode) in any checkout: replace
+/// the shebang, drop the owner's execute bit, or cut out the managed block.
+#[cfg(unix)]
+fn damage_hook(root: &Path, stage: &str, shebang: bool, drop_bit: bool, block: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let hook = root.join(".git/hooks").join(stage);
+    let text = fs::read_to_string(&hook).unwrap();
+    let mut lines: Vec<&str> = text.lines().collect();
+    if block {
+        let find = |what: &str| {
+            lines
+                .iter()
+                .position(|line| line.contains(&format!("specgit-v2:{stage}:{what}")))
+                .unwrap()
+        };
+        let (start, end) = (find("start"), find("end"));
+        lines.drain(start..=end);
+    }
+    if shebang {
+        lines[0] = "#!/usr/bin/python3";
+    }
+    fs::write(&hook, format!("{}\n", lines.join("\n"))).unwrap();
+    let mode = if drop_bit { 0o644 } else { 0o755 };
+    fs::set_permissions(&hook, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// The guard finding of a `doctor` report.
+#[cfg(unix)]
+fn doctor_guard_diagnostic(report: &Value) -> Value {
+    let check = report["evidence"]["health"]["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["id"] == "guard")
+        .unwrap();
+    assert_eq!(check["status"], "unknown", "{report}");
+    check["diagnostic"].clone()
+}
+
+/// The same damaged hook is rejected identically by `setup --claim-root`, by
+/// `doctor` in the owner's worktree and in a worktree that borrows its guard,
+/// and by a borrower's `setup`: one code, one finding order (shebang, then the
+/// owner's execute bit, then the managed block), one remedy naming the owner
+/// worktree and the hook. Every refusal writes nothing.
+#[cfg(unix)]
+#[test]
+fn claim_doctor_and_setup_reject_the_same_hook_evidence_identically() {
+    // (label, shebang broken, owner bit lost, block cut, what the finding says)
+    let cases = [
+        (
+            "shebang alone",
+            true,
+            false,
+            false,
+            "not a supported shell script",
+        ),
+        (
+            "shebang before the bit",
+            true,
+            true,
+            false,
+            "not a supported shell script",
+        ),
+        (
+            "shebang before the block",
+            true,
+            false,
+            true,
+            "not a supported shell script",
+        ),
+        (
+            "shebang before both",
+            true,
+            true,
+            true,
+            "not a supported shell script",
+        ),
+        (
+            "bit alone",
+            false,
+            true,
+            false,
+            "not executable by its owner",
+        ),
+        (
+            "bit before the block",
+            false,
+            true,
+            true,
+            "not executable by its owner",
+        ),
+        (
+            "block alone",
+            false,
+            false,
+            true,
+            "managed block exactly once",
+        ),
+    ];
+    let stage = "pre-commit";
+    for (label, shebang, lost_bit, cut_block, finding) in cases {
+        let pair = Pair::new();
+        let linked = pair.original.parent().unwrap().join("linked");
+        git(
+            &pair.original,
+            &["worktree", "add", "-b", "linked", linked.to_str().unwrap()],
+        );
+        let linked = linked.canonicalize().unwrap();
+        damage_hook(&pair.original, stage, shebang, lost_bit, cut_block);
+        damage_hook(&pair.copy, stage, shebang, lost_bit, cut_block);
+        let original_before = tree(&pair.original);
+        let copy_before = tree(&pair.copy);
+
+        let original = pair.original.to_str().unwrap();
+        let hook = pair.original.join(".git/hooks").join(stage);
+        let borrow = ["setup", "--agent", "generic", "--hook-purpose", "guard"];
+        let claim = pair.copy_run(&["setup", "--claim-root", "--dry-run"]);
+        let owner = pair.run(&pair.original, &["doctor", "--offline"]);
+        let borrower = pair.run(&linked, &["doctor", "--offline"]);
+        // With the block cut the hook is no longer a shared guard, so a setup there
+        // installs a guard of its own rather than borrowing: nothing to compare.
+        let setup = (!cut_block).then(|| pair.run(&linked, &borrow));
+        assert_eq!(tree(&pair.original), original_before, "{label}: wrote");
+        assert_eq!(tree(&pair.copy), copy_before, "{label}: the claim wrote");
+
+        // The claim names the claimed checkout as the worktree that owns the guard.
+        let normalize = |value: &Value| {
+            value
+                .to_string()
+                .replace(pair.copy.to_str().unwrap(), original)
+        };
+        let expected = doctor_guard_diagnostic(&owner);
+        assert_eq!(expected["code"], "evidence_rejected", "{label}: {owner}");
+        let message = expected["message"].as_str().unwrap();
+        let remedy = expected["remedy"].as_str().unwrap();
+        assert!(message.contains(finding), "{label}: {message}");
+        assert!(message.contains(stage), "{label}: {message}");
+        assert!(
+            message.contains(hook.to_str().unwrap()),
+            "{label}: {message}"
+        );
+        assert!(remedy.contains(original), "{label}: {remedy}");
+        assert!(remedy.contains(hook.to_str().unwrap()), "{label}: {remedy}");
+        assert_eq!(
+            doctor_guard_diagnostic(&borrower),
+            expected,
+            "{label}: the borrower"
+        );
+        let mut reports = vec![("claim", &claim)];
+        reports.extend(setup.as_ref().map(|report| ("borrower setup", report)));
+        for (entry, report) in reports {
+            assert_eq!(report["ok"], false, "{label} {entry}: {report}");
+            assert_eq!(report["exit"], 1, "{label} {entry}: {report}");
+            let diagnostic = &report["diagnostics"][0];
+            assert_eq!(
+                normalize(&json!({
+                    "code": diagnostic["code"],
+                    "message": diagnostic["message"],
+                    "remedy": diagnostic["remedy"],
+                })),
+                json!({
+                    "code": expected["code"],
+                    "message": expected["message"],
+                    "remedy": expected["remedy"],
+                })
+                .to_string(),
+                "{label}: {entry} reports what doctor reports"
+            );
+        }
+    }
 }
