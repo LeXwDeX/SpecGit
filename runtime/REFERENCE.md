@@ -1536,7 +1536,18 @@ not install it again. The remaining receipt is the one
 `--remove-hook-purpose guard|context` leaves for intact entries (version 4, or 5
 while read-only permissions remain; a receipt of version 2 or 3 without an
 installation identity gets one derived from the record it replaces) and must be a valid project
-receipt. After the writes, under the same locks, the health planners `doctor`
+receipt. The preview checks this before anything is written. A receipt older than
+version 4 records no purposes; they are derived from each host's hook events, and a
+version 4 receipt needs `context` for exactly the hosts that keep hooks. If a host
+stays registered with hooks that imply no session context (no non-observe
+`SessionStart` or `PostToolUse` hook, for example only `PreToolUse`, `Stop` or
+observe hooks, that is purposes `guard` and `observe` or none), the
+remaining receipt would be invalid, so `--dry-run` and the apply refuse with
+`ownership_conflict` and no write. The message names each such host, its settings
+file and the kept purposes, and the remedy says to remove that host's SpecGit hook
+entries by hand so it is abandoned in the same request, or to leave the receipt as
+it is. Receipts of version 4 and newer, and older receipts whose kept hosts have a
+session context hook, behave as before. After the writes, under the same locks, the health planners `doctor`
 runs are applied; an error rolls the transaction back and fails with
 `ownership_conflict`.
 
