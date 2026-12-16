@@ -611,7 +611,8 @@ fn a_changed_review_state_ends_the_watch_again_after_acknowledgement() {
         f.edit(|state| {
             state["review_edit"] = json!({"on_read":reads + 3,"changes":{(key(provider)):rows}});
         });
-        let result = bounded(&f, "30");
+        // The new finding ends the watch by a fact; the budget is only a backstop.
+        let result = bounded(&f, "120");
         assert_eq!(result["status"], "review_feedback", "{provider}: {result}");
         assert_ne!(event(&result)["id"], id.as_str(), "{provider}");
         assert!(

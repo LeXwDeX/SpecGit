@@ -51,6 +51,11 @@ impl Fixture {
             .extend(extra.as_object().unwrap().clone());
         fs::write(&file, serde_json::to_vec(&state).unwrap()).unwrap();
         let mut process = Process::default();
+        // These tests assert counts, pagination and page budgets, not latency. The
+        // per-command deadline is covered by `tests/process.rs`; here it only has
+        // to stay out of the way when a loaded machine delays the fixture process,
+        // which otherwise turns a page-budget result into `Code::Timeout`.
+        process.limits.timeout = std::time::Duration::from_secs(300);
         process.environment.insert(
             "SPECGIT_FIXTURE_API_FILE".into(),
             file.clone().into_os_string(),

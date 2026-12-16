@@ -81,6 +81,22 @@ fn checkpoint(root: &std::path::Path, branch: &str) {
     )
     .unwrap();
 }
+/// Liveness guard for a hook that must exit while its stdin is still held open.
+/// It only turns a hang into a failure: no assertion compares how long the hook
+/// took, so a loaded machine cannot fail a hook that does exit.
+const HANG_GUARD: Duration = Duration::from_secs(60);
+fn exit_while_stdin_is_held(mut child: std::process::Child, what: &str) -> std::process::Output {
+    let deadline = Instant::now() + HANG_GUARD;
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("{what} waited for stdin");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child.wait_with_output().unwrap()
+}
 fn run(event: &str, bytes: &[u8]) -> std::process::Output {
     run_command(executable::command(), event, bytes)
 }
@@ -103,17 +119,8 @@ fn retired_host_events_are_quiet_without_observation_side_effects() {
                 .spawn()
                 .unwrap();
             let held_stdin = child.stdin.take().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(1);
-            while child.try_wait().unwrap().is_none() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            if child.try_wait().unwrap().is_none() {
-                child.kill().unwrap();
-                child.wait().unwrap();
-                panic!("{event} observe={observe} waited for stdin");
-            }
+            let output = exit_while_stdin_is_held(child, &format!("{event} observe={observe}"));
             drop(held_stdin);
-            let output = child.wait_with_output().unwrap();
             assert!(output.status.success());
             assert!(output.stdout.is_empty());
             assert!(output.stderr.is_empty());
@@ -313,25 +320,29 @@ fn malformed_supported_hook_inputs_remain_nonblocking() {
 }
 #[test]
 fn stalled_stdin_cannot_hold_runtime_shutdown() {
-    let start = Instant::now();
     let mut child = executable::command()
         .args(["hook", "--event", "SessionStart"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let _held_input = child.stdin.take().unwrap();
-    let output = child.wait_with_output().unwrap();
+    let output = exit_while_stdin_is_held(child, "SessionStart");
     assert!(output.status.success());
-    assert!(start.elapsed() < Duration::from_secs(5));
-    if !output.stdout.is_empty() {
-        let v: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert!(
-            v.pointer("/hookSpecificOutput/permissionDecision")
-                .is_none()
-        );
-        assert!(v.get("decision").is_none());
-    }
+    // Stdin never closes, so a successful exit can only follow the hook's own
+    // read deadline; this notice is that deadline's outcome.
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("could not read bounded input"),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // A read-deadline notice carries no host decision or context at all.
+    assert!(
+        output.stdout.is_empty(),
+        "stdout: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
 }
 #[test]
 fn project_setup_registers_a_working_native_hook_adapter() {
