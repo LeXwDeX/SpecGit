@@ -1788,20 +1788,33 @@ fn setup_refresh_reports_a_deleted_recorded_hook_as_doctor_does() {
 /// A linked worktree's setup that would borrow a guard whose shared hook lost
 /// its block or file, while the owner's record still names it, returns the
 /// finding `doctor` reports there (`evidence_rejected`), not a generic refusal,
-/// whichever of the two hooks is damaged, and writes nothing.
+/// whichever of the two hooks is damaged, and writes nothing. With both hooks
+/// damaged it used to install a guard of its own over the recorded hooks.
 #[cfg(unix)]
 #[test]
 fn setup_in_a_borrowing_worktree_reports_a_damaged_shared_hook_as_doctor_does() {
-    for stage in ["pre-commit", "pre-push"] {
+    for stages in [
+        &["pre-commit"][..],
+        &["pre-push"],
+        &["pre-commit", "pre-push"],
+    ] {
         for damage in ["block", "file"] {
             let (f, _parent, sibling) = owner_with_borrower(0o755);
-            let path = f.root.join(".git/hooks").join(stage);
-            if damage == "block" {
-                fs::write(&path, "#!/bin/sh\necho kept\n").unwrap();
-                fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            let stage = stages.join("+");
+            // `doctor` and setup report the first damaged hook.
+            let path = f.root.join(".git/hooks").join(stages[0]);
+            for damaged in stages {
+                let damaged = f.root.join(".git/hooks").join(damaged);
+                if damage == "block" {
+                    fs::write(&damaged, "#!/bin/sh\necho kept\n").unwrap();
+                    fs::set_permissions(
+                        &damaged,
+                        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+                    )
                     .unwrap();
-            } else {
-                fs::remove_file(&path).unwrap();
+                } else {
+                    fs::remove_file(&damaged).unwrap();
+                }
             }
             let before = write_snapshot(&f.root);
             let check = doctor_guard(&f, &sibling);

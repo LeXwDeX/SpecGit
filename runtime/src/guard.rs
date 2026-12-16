@@ -987,15 +987,15 @@ async fn borrowed_owner(
     hooks: &Path,
 ) -> Result<Option<PathBuf>, Diagnostic> {
     let pre_commit = hooks.join("pre-commit");
-    if let Some(owner) = owner(process, root, &pre_commit).await? {
+    // The worktrees are enumerated once for both lookups.
+    let candidates = record_candidates(process, root).await?;
+    if let Some((owner, _)) = owner_record_in(&candidates, &pre_commit, true)? {
         return Ok(Some(owner));
     }
     if carries_marker(&Snapshot::read(&pre_commit)?) {
         return Ok(None);
     }
-    Ok(owner_record(process, root, &pre_commit, false)
-        .await?
-        .map(|(owner_root, _)| owner_root))
+    Ok(owner_record_in(&candidates, &pre_commit, false)?.map(|(owner_root, _)| owner_root))
 }
 
 /// A worktree and where its guard receipts live.
@@ -1049,10 +1049,11 @@ async fn owner_record(
 
 /// `owner_record` over worktrees that were already enumerated. When several
 /// receipts record the hook (legacy copies in sibling worktrees), the owner is
-/// the one with the lexicographically first checkout path, then the first
-/// receipt file name (`guard-hooks.json` before `setup-guard-hooks.json`). The
-/// choice depends only on those paths, never on the order `git worktree list`
-/// happens to return them in, so every worktree names the same owner.
+/// the one with the first checkout path (`Path` order, component by component),
+/// then the first receipt file name (`guard-hooks.json` before
+/// `setup-guard-hooks.json`). The choice depends only on those paths, never on
+/// the order `git worktree list` happens to return them in, so every worktree
+/// names the same owner.
 fn owner_record_in(
     candidates: &[RecordCandidate],
     hook: &Path,
