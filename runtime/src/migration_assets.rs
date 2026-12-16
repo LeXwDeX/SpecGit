@@ -17,7 +17,10 @@ use std::{
 /// to both and cannot leave one side recognizing a layout the other no longer
 /// writes.
 pub mod backup {
-    use crate::{diagnostic::Diagnostic, input};
+    use crate::{
+        diagnostic::{Code, Diagnostic},
+        input,
+    };
     use serde::{Deserialize, Serialize};
     use std::path::{Path, PathBuf};
 
@@ -28,6 +31,12 @@ pub mod backup {
     /// decoding backups of the earlier versions already on disk, or a root claim
     /// will refuse them.
     pub const VERSION: u8 = 2;
+    /// The most bytes a backup file may hold. A backup carries up to 32 MiB of
+    /// retired v1 assets, base64 encoded (about 42.7 MiB), plus a path and a few
+    /// fields per entry. `encode` refuses to produce a larger backup and
+    /// `decode`, with the reads that keep a backup through a root claim, accepts
+    /// no larger one, so `migrate` never writes a backup the claim then refuses.
+    pub const FILE_LIMIT: usize = 48 * 1_048_576;
     /// A backup file is `<preview_sha256>` followed by this extension.
     const EXTENSION: &str = ".json";
     /// The nesting depth a backup document may have, counting its scalar values:
@@ -79,15 +88,45 @@ pub mod backup {
         file_name.strip_suffix(EXTENSION)
     }
 
-    pub fn encode(archive: &Archive) -> Result<Vec<u8>, Diagnostic> {
-        serde_json::to_vec(archive)
-            .map_err(|_| Diagnostic::input("Cannot encode migration backup."))
+    /// The size limit in force: `FILE_LIMIT`. Test fixtures may lower it through
+    /// the environment so a test does not have to build a 48 MiB backup; release
+    /// builds never read it. Writer and reader take the limit from here.
+    pub fn file_limit() -> usize {
+        #[cfg(feature = "test-fixtures")]
+        if let Some(limit) = std::env::var("SPECGIT_FIXTURE_BACKUP_LIMIT")
+            .ok()
+            .and_then(|value| value.parse().ok())
+        {
+            return limit;
+        }
+        FILE_LIMIT
     }
 
-    /// Decode a backup of at most `limit` bytes, or `None` when the bytes are not
-    /// a backup in the format `migrate` writes.
-    pub fn decode(bytes: &[u8], limit: usize) -> Option<Archive> {
-        let value = input::json(bytes, limit, DEPTH).ok()?;
+    /// The bytes of a backup, or a refusal when they would exceed the size the
+    /// claim reads. The caller encodes before it takes any lock or writes
+    /// anything, so a refused backup leaves no trace.
+    pub fn encode(archive: &Archive) -> Result<Vec<u8>, Diagnostic> {
+        let bytes = serde_json::to_vec(archive)
+            .map_err(|_| Diagnostic::input("Cannot encode migration backup."))?;
+        let limit = file_limit();
+        if bytes.len() > limit {
+            return Err(Diagnostic::new(
+                Code::InputLimit,
+                "migration",
+                &format!(
+                    "The backup of the inventoried v1 assets would be {} bytes, above the {limit} byte bound that a later root claim can read.",
+                    bytes.len()
+                ),
+                "Nothing was written. The evidence inventory lists every asset the backup holds; save a copy of the largest, or of those with very long paths, move them out of the project, then generate a fresh preview.",
+            ));
+        }
+        Ok(bytes)
+    }
+
+    /// Decode a backup of at most `file_limit()` bytes, or `None` when the bytes
+    /// are not a backup in the format `migrate` writes.
+    pub fn decode(bytes: &[u8]) -> Option<Archive> {
+        let value = input::json(bytes, file_limit(), DEPTH).ok()?;
         // `migrate` writes the archive and each entry as JSON objects. Serde also
         // reads a struct from a positional array, which `migrate` never writes.
         let records = value.is_object()
@@ -519,5 +558,54 @@ impl Inventory {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod backup_limit_tests {
+    use super::backup::{self, Archive, Entry};
+    use crate::diagnostic::Code;
+    use std::path::PathBuf;
+
+    /// A backup whose encoding is exactly `size` bytes: one entry whose payload
+    /// is padded, as retired assets are.
+    fn archive_of(size: usize) -> Archive {
+        let mut archive = Archive {
+            version: backup::VERSION,
+            root: PathBuf::from("/project"),
+            git_dir: PathBuf::from("/project/.git"),
+            preview_sha256: "0".repeat(64),
+            entries: vec![Entry {
+                path: PathBuf::from("/project/spec_git/policy.yaml"),
+                sha256: Some("1".repeat(64)),
+                base64: Some(String::new()),
+                readonly: Some(false),
+            }],
+        };
+        let base = serde_json::to_vec(&archive).unwrap().len();
+        archive.entries[0].base64 = Some("A".repeat(size - base));
+        archive
+    }
+
+    /// The reader keeps what the writer produces up to the limit, and the writer
+    /// refuses the first byte the reader would not read: one value on both sides.
+    #[test]
+    fn the_writer_stops_where_the_reader_stops() {
+        let limit = backup::file_limit();
+        assert_eq!(limit, backup::FILE_LIMIT);
+        assert_eq!(limit, 48 * 1_048_576);
+
+        let at_limit = backup::encode(&archive_of(limit)).unwrap();
+        assert_eq!(at_limit.len(), limit);
+        assert!(backup::decode(&at_limit).is_some());
+
+        let over = archive_of(limit + 1);
+        let diagnostic = backup::encode(&over).unwrap_err();
+        assert_eq!(diagnostic.code, Code::InputLimit);
+        assert!(diagnostic.message.contains(&(limit + 1).to_string()));
+        assert!(diagnostic.remedy.contains("Nothing was written"));
+        let bytes = serde_json::to_vec(&over).unwrap();
+        assert_eq!(bytes.len(), limit + 1);
+        assert!(backup::decode(&bytes).is_none());
     }
 }
