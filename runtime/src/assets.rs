@@ -409,15 +409,27 @@ impl Fingerprint {
                 .map(|byte| format!("{byte:02x}"))
                 .collect::<String>()
                 == self.sha256;
-        // Adopt the stamp only when nothing moved it during the read, so a
-        // write racing the pass is never confirmed by it.
-        if same
-            && fs::symlink_metadata(path)
-                .is_ok_and(|after| after.is_file() && Stamp::of(&after) == observed)
+        if !same {
+            return Ok(false);
+        }
+        // The permissions compared above were read before the file was opened:
+        // a `chmod`, a deletion, or a swap to a file with the same bytes and
+        // other permissions, during the pass is a change too. Adopt the stamp
+        // only when nothing moved it during the read, so a write racing the
+        // pass is never confirmed by it.
+        let Ok(after) = fs::symlink_metadata(path) else {
+            return Ok(false);
+        };
+        if !after.is_file()
+            || PermissionRecord::capture(Some(&after.permissions()))
+                != PermissionRecord::capture(self.permissions.as_ref())
         {
+            return Ok(false);
+        }
+        if Stamp::of(&after) == observed {
             self.stamp = Some(observed);
         }
-        Ok(same)
+        Ok(true)
     }
 }
 

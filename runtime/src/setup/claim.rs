@@ -292,6 +292,13 @@ fn scan_for_recorded_root(
                 if snapshot.bytes.is_none() {
                     return Err(refuse("A SpecGit state file cannot be read."));
                 }
+                // A snapshot read allows far more than a kept file's limit, so a
+                // file that grew after its metadata was read is refused here.
+                if snapshot.bytes.as_ref().map_or(0, Vec::len) as u64 > limit {
+                    return Err(refuse(
+                        "A SpecGit state file is larger than the claim can verify.",
+                    ));
+                }
                 Some(snapshot)
             } else {
                 None

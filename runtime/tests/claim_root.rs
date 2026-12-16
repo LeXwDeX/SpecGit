@@ -2352,8 +2352,10 @@ fn a_claim_streams_each_large_backup_a_fixed_number_of_times_however_many_record
             .lines()
             .filter(|line| *line == format!("content-pass:{}", backup.display()))
             .count();
-        // Before the first write and after the last; a pass before every write
-        // would be `writes + 1`.
+        // Fingerprint passes only: before the first write and after the last;
+        // a pass before every write would be `writes + 1`. The re-plan's
+        // snapshot read, the third full read the reference counts, records no
+        // event.
         assert_eq!(
             passes,
             2,
