@@ -23,7 +23,7 @@ export function runSuites(suites, { cwd, budgetMs, now = () => performance.now()
   const phaseStart = now();
   const rows = [];
   const failures = [];
-  for (const suite of suites) {
+  for (const [index, suite] of suites.entries()) {
     const remaining = budgetMs - (now() - phaseStart);
     if (remaining <= 0) {
       rows.push({ name: suite.name, milliseconds: 0, status: 'not started' });
@@ -49,13 +49,13 @@ export function runSuites(suites, { cwd, budgetMs, now = () => performance.now()
     write(`suite ${suite.name}: ${status} after ${ms(milliseconds)}`);
     if (status === 'ok') continue;
     const detail = timedOut
-      ? `timed out after ${ms(milliseconds)} (phase budget ${ms(budgetMs)}); later suites were not run`
+      ? `timed out after ${ms(milliseconds)} (phase budget ${ms(budgetMs)})${index < suites.length - 1 ? '; later suites were not run' : ''}`
       : `${status} after ${ms(milliseconds)}`;
     failures.push(`${suite.name}: ${detail}; retained log: ${suite.log}\n${readTail(suite.log)}`);
     if (timedOut) break;
   }
-  const started = new Set(rows.map(row => row.name));
-  for (const suite of suites) if (!started.has(suite.name)) rows.push({ name: suite.name, milliseconds: 0, status: 'not started' });
+  // rows holds one entry per suite visited, in order; the rest were never reached.
+  for (const suite of suites.slice(rows.length)) rows.push({ name: suite.name, milliseconds: 0, status: 'not started' });
   write('Suite timings, slowest first:');
   for (const row of [...rows].sort((a, b) => b.milliseconds - a.milliseconds)) {
     write(`  ${ms(row.milliseconds).padStart(10)}  ${row.name}  ${row.status}`);

@@ -76,6 +76,18 @@ test('a failing suite reports its name, exit status and output tail without stop
   assert.deepEqual(rows.map(row => row.status), ['exit 3', 'ok']);
 });
 
+test('skipped suites are counted by position, and a final timeout does not claim later suites were skipped', t => {
+  const { suite, lines, write } = fixture(t);
+  const hang = 'setTimeout(() => {}, 120000)';
+  const twins = [suite('tests/same.rs', hang), { ...suite('tests/same.rs', 'console.log("twin")'), log: suite('tests/twin.rs', '').log }];
+  const first = runSuites(twins, { cwd: process.cwd(), budgetMs: 300, write });
+  assert.deepEqual(first.rows.map(row => row.status), ['timeout', 'not started']);
+  assert.match(first.failures[0], /; later suites were not run;/);
+  assert(lines.some(line => /^\s+\d+ ms  total \(2 suites\)$/.test(line)));
+  const last = runSuites([suite('tests/last.rs', hang)], { cwd: process.cwd(), budgetMs: 300, write });
+  assert.match(last.failures[0], /tests\/last\.rs: timed out after \d+ ms \(phase budget 300 ms\); retained log: /);
+});
+
 test('the source-tests phase runs its suites through the budgeted runner', () => {
   const text = readFileSync(new URL('../../runtime/scripts/native-resume.mjs', import.meta.url), 'utf8');
   assert.match(text, /import \{ runSuites \} from '\.\/suite-runner\.mjs'/);
