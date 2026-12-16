@@ -1668,9 +1668,11 @@ fn executable_only_by_others(snapshot: &Snapshot) -> bool {
     }
 }
 
-/// The remedy for a hook without the owner's execute bit. Doctor runs this check
-/// before it proves ownership, so it covers both causes: a hook changed after it
-/// was recorded, and a record that never had the owner's bit.
+/// The remedy for a hook without the owner's execute bit. In the worktree that
+/// holds the record, doctor runs this check before it proves ownership, so it
+/// covers both causes: a hook changed after it was recorded, and a record that
+/// never had the owner's bit. A borrowing worktree proves the owner's record
+/// first and prefixes the owner's worktree to this remedy.
 const OWNER_EXECUTE_REMEDY: &str = "Git run by the hook's owner needs the owner's execute bit. If the hook was changed after SpecGit recorded it, restore its recorded mode on that file (`chmod u+x` when only the owner's execute bit was removed). If the record itself lacks the owner's execute bit (left by an older version; for a guard set up with `specgit setup`, `chmod u+x` alone then reports `ownership_conflict`), first put that file back at its recorded mode (for example undo an earlier `chmod u+x` with `chmod u-x`), then run `specgit setup --hook-purpose guard` in the worktree that owns the guard (once the guard is in shared custody, in any worktree that uses it): it adds the owner's execute bit and records it in the same transaction. For a guard installed with `specgit guard --install`, `chmod u+x` on that file or `specgit guard --install` is enough. Nothing was changed.";
 
 /// The diagnostic for a recorded hook that Git would not run.

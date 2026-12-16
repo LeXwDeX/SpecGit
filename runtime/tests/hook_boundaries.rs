@@ -1594,7 +1594,9 @@ fn doctor_in_a_borrowing_worktree_is_unchanged_while_the_hook_is_runnable() {
     for mode in [0o744, 0o755, 0o775] {
         let (f, _parent, sibling) = owner_with_borrower(mode);
         let borrower = doctor_guard(&f, &sibling);
-        assert_ne!(borrower["status"], "unknown", "{mode:o}: {borrower}");
+        // A borrower has no guard selection of its own: the hooks it runs are
+        // reported as installed elsewhere, exactly as before.
+        assert_eq!(borrower["status"], "not_selected", "{mode:o}: {borrower}");
         assert!(
             borrower.get("diagnostic").is_none_or(Value::is_null),
             "{borrower}"
