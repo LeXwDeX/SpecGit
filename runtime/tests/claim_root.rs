@@ -194,13 +194,21 @@ fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         for entry in fs::read_dir(dir).unwrap() {
             let entry = entry.unwrap();
             let path = entry.path();
-            if entry.file_type().unwrap().is_dir() {
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
                 walk(base, &path, out);
             } else {
-                out.insert(
-                    path.strip_prefix(base).unwrap().to_owned(),
-                    fs::read(&path).unwrap(),
-                );
+                // A symbolic link is recorded by its target, never followed.
+                let bytes = if kind.is_symlink() {
+                    fs::read_link(&path)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()
+                        .into_bytes()
+                } else {
+                    fs::read(&path).unwrap()
+                };
+                out.insert(path.strip_prefix(base).unwrap().to_owned(), bytes);
             }
         }
     }
@@ -1639,4 +1647,321 @@ fn a_valid_backup_beside_a_tampered_one_still_blocks_the_claim() {
     assert_refused_unchanged(&pair, &["setup", "--claim-root", "--dry-run"]);
     assert_refused_unchanged(&pair, &["setup", "--claim-root", "--expect", &sha]);
     assert_eq!(fs::read(&good).unwrap(), kept);
+}
+
+/// A real `specgit watch` subscription made in the original checkout, carried to
+/// the copy as the copy carried the rest of `.git`. Returns the state file in
+/// the copy, `subscriptions/<64 hex>/state.json`.
+fn watch_subscription(pair: &Pair) -> PathBuf {
+    let watched = pair.run(
+        &pair.original,
+        &[
+            "watch",
+            "--request",
+            "41",
+            "--session",
+            "session-a",
+            "--goal",
+            "lifecycle",
+            "--once",
+        ],
+    );
+    // The fixture forge does not know request 41: the watch still records the
+    // subscription and its event, which is what the claim meets.
+    assert_eq!(watched["status"], "unknown", "{watched}");
+    let subscriptions = pair.original.join(".git/specgit-v2/subscriptions");
+    let target = pair.copy.join(".git/specgit-v2/subscriptions");
+    fs::remove_dir_all(&target).ok();
+    copy_tree(&subscriptions, &target);
+    let states: Vec<PathBuf> = fs::read_dir(&target)
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("state.json"))
+        .filter(|path| path.exists())
+        .collect();
+    assert_eq!(states.len(), 1, "one subscription is expected");
+    let state = states.into_iter().next().unwrap();
+    let key = state
+        .parent()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert_eq!(key.len(), 64);
+    let text = fs::read_to_string(&state).unwrap();
+    assert!(
+        text.contains(&serde_json::to_string(&*pair.original.to_string_lossy()).unwrap()),
+        "the subscription must record the original root: {text}"
+    );
+    state
+}
+
+#[test]
+fn a_watch_subscription_naming_the_recorded_root_is_kept_and_the_claim_succeeds() {
+    let pair = Pair::new();
+    let plain = pair.preview();
+    let state = watch_subscription(&pair);
+    let kept = fs::read(&state).unwrap();
+    let before = tree(&pair.copy);
+
+    let report = pair.copy_run(&["setup", "--claim-root", "--dry-run"]);
+    assert_eq!(report["ok"], true, "{report}");
+    assert_eq!(before, tree(&pair.copy), "dry-run must write nothing");
+    let retained = report["evidence"]["retained_subscriptions"]
+        .as_array()
+        .unwrap();
+    assert_eq!(retained.len(), 1, "{report}");
+    assert_eq!(retained[0]["path"], json!(state), "{report}");
+    assert_eq!(retained[0]["sha256"], json!(specgit::assets::hash(&kept)));
+    let note = retained[0]["note"].as_str().unwrap();
+    assert!(
+        note.contains("previous root") && note.contains("neither rewrites nor deletes"),
+        "{note}"
+    );
+    assert_eq!(
+        report["evidence"]["retained_migration_backups"],
+        json!([]),
+        "{report}"
+    );
+    let sha = report["evidence"]["preview_sha256"].as_str().unwrap();
+    assert_ne!(
+        sha, plain,
+        "the retained subscription is part of the preview"
+    );
+    assert!(
+        !report["evidence"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|record| record["path"] == json!(state)),
+        "a retained subscription is never rewritten: {report}"
+    );
+
+    let claimed = pair.copy_run(&["setup", "--claim-root", "--expect", sha]);
+    assert_eq!(claimed["ok"], true, "{claimed}");
+    assert_eq!(claimed["status"], "claimed");
+    assert_eq!(
+        claimed["evidence"]["retained_subscriptions"][0]["path"],
+        json!(state)
+    );
+    assert_eq!(
+        fs::read(&state).unwrap(),
+        kept,
+        "the subscription bytes are kept as found"
+    );
+    let doctor = pair.copy_run(&["doctor", "--offline"]);
+    assert_eq!(doctor["ok"], true, "{doctor}");
+    let rolled = pair.copy_run(&[
+        "setup",
+        "--claim-root",
+        "--rollback",
+        claimed["evidence"]["transaction"]["transaction"]
+            .as_str()
+            .unwrap(),
+    ]);
+    assert_eq!(rolled["ok"], true, "{rolled}");
+    assert_eq!(fs::read(&state).unwrap(), kept);
+    // After the rollback the same claim is still available and unchanged.
+    assert_eq!(pair.preview(), sha);
+}
+
+#[test]
+fn a_watch_subscription_changed_after_the_preview_invalidates_it() {
+    let pair = Pair::new();
+    let state = watch_subscription(&pair);
+    let sha = pair.preview();
+    let mut text = fs::read(&state).unwrap();
+    text.push(b'\n');
+    fs::write(&state, text).unwrap();
+    let before = tree(&pair.copy);
+    let changed = pair.copy_run(&["setup", "--claim-root", "--expect", &sha]);
+    assert_eq!(changed["ok"], false, "{changed}");
+    assert_eq!(first_code(&changed), "concurrent_edit", "{changed}");
+    assert_eq!(before, tree(&pair.copy), "a stale preview writes nothing");
+
+    // A subscription that appears after a preview made without it.
+    let pair = Pair::new();
+    let sha = pair.preview();
+    watch_subscription(&pair);
+    let before = tree(&pair.copy);
+    let added = pair.copy_run(&["setup", "--claim-root", "--expect", &sha]);
+    assert_eq!(added["ok"], false, "{added}");
+    assert_eq!(first_code(&added), "concurrent_edit", "{added}");
+    assert_eq!(before, tree(&pair.copy), "a stale preview writes nothing");
+}
+
+#[test]
+fn a_watch_subscription_changed_while_the_claim_holds_its_lock_fails_the_claim() {
+    let pair = Pair::new();
+    let state = watch_subscription(&pair);
+    let sha = pair.preview();
+    let pause = tempfile::tempdir().unwrap();
+    let child = pair
+        .fixture_command(&pair.copy, &["setup", "--claim-root", "--expect", &sha])
+        .env("SPECGIT_FIXTURE_ASSET_PAUSE", "before-write:0")
+        .env("SPECGIT_FIXTURE_ASSET_PAUSE_DIR", pause.path())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !pause.path().join("ready").exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the claim never paused"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let mut text = fs::read(&state).unwrap();
+    text.push(b'\n');
+    fs::write(&state, text).unwrap();
+    let edited = without_transactions(tree(&pair.copy));
+    fs::write(pause.path().join("go"), b"go").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(first_code(&report), "concurrent_edit", "{report}");
+    assert_eq!(edited, without_transactions(tree(&pair.copy)));
+}
+
+#[test]
+fn an_unrecognized_subscription_layout_still_blocks_the_claim() {
+    fn edit_state(state: &Path, edit: impl FnOnce(&mut Value)) {
+        let mut value: Value = serde_json::from_slice(&fs::read(state).unwrap()).unwrap();
+        edit(&mut value);
+        fs::write(state, serde_json::to_vec(&value).unwrap()).unwrap();
+    }
+    type Install = fn(&Path);
+    let layouts: Vec<(&str, Install)> = vec![
+        ("truncated JSON", |state| {
+            let bytes = fs::read(state).unwrap();
+            fs::write(state, &bytes[..bytes.len() - 20]).unwrap();
+        }),
+        ("unknown version", |state| {
+            edit_state(state, |value| value["version"] = json!(3));
+        }),
+        ("identity no longer matches the directory key", |state| {
+            edit_state(state, |value| value["identity"]["request"] = json!(99));
+        }),
+        ("identity is another worktree", |state| {
+            edit_state(state, |value| {
+                value["identity"]["worktree"] = json!("/somewhere/else");
+            });
+            // Rename the directory to the edited identity's key, so only the
+            // worktree condition can refuse it.
+            let value: Value = serde_json::from_slice(&fs::read(state).unwrap()).unwrap();
+            let identity: specgit::watch_store::Identity =
+                serde_json::from_value(value["identity"].clone()).unwrap();
+            let held = state.parent().unwrap();
+            fs::rename(held, held.with_file_name(identity.key())).unwrap();
+        }),
+        ("unknown top-level field", |state| {
+            edit_state(state, |value| value["extra"] = json!(1));
+        }),
+        ("events are not a list", |state| {
+            edit_state(state, |value| value["events"] = json!("none"));
+        }),
+        ("typed but outside the bounds watch reads", |state| {
+            edit_state(state, |value| {
+                value["acknowledged_feedback"] = json!("short");
+            });
+        }),
+        ("unknown identity field", |state| {
+            edit_state(state, |value| value["identity"]["extra"] = json!(1));
+        }),
+        ("directory name is not hexadecimal", |state| {
+            let held = state.parent().unwrap();
+            fs::rename(held, held.with_file_name("z".repeat(64))).unwrap();
+        }),
+        ("directory name is uppercase", |state| {
+            let held = state.parent().unwrap();
+            let upper = held.file_name().unwrap().to_ascii_uppercase();
+            fs::rename(held, held.with_file_name(upper)).unwrap();
+        }),
+        ("directory name is not a full digest", |state| {
+            let held = state.parent().unwrap();
+            fs::rename(held, held.with_file_name("session-a")).unwrap();
+        }),
+        ("other file name", |state| {
+            fs::rename(state, state.with_file_name("state.json.bak")).unwrap();
+        }),
+        ("nested below the subscription directory", |state| {
+            let nested = state.parent().unwrap().join("nested");
+            fs::create_dir(&nested).unwrap();
+            fs::rename(state, nested.join("state.json")).unwrap();
+        }),
+        ("outside a subscription directory", |state| {
+            let root = state.parent().unwrap().parent().unwrap();
+            fs::rename(state, root.join("state.json")).unwrap();
+        }),
+        ("another unrecognized file in the directory", |state| {
+            let other = state.with_file_name("notes.json");
+            fs::copy(state, other).unwrap();
+        }),
+    ];
+    for (what, install) in layouts {
+        let pair = Pair::new();
+        let sha = pair.preview();
+        let state = watch_subscription(&pair);
+        install(&state);
+        assert_refused_unchanged(&pair, &["setup", "--claim-root", "--dry-run"]);
+        let before = tree(&pair.copy);
+        let apply = pair.copy_run(&["setup", "--claim-root", "--expect", &sha]);
+        assert_eq!(apply["ok"], false, "{what}: {apply}");
+        assert_eq!(first_code(&apply), "ownership_conflict", "{what}: {apply}");
+        assert_eq!(
+            before,
+            tree(&pair.copy),
+            "{what}: refusal must write nothing"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symbolic_link_in_the_subscription_state_still_blocks_the_claim() {
+    use std::os::unix::fs::symlink;
+    for what in ["state file", "subscription directory"] {
+        let pair = Pair::new();
+        let state = watch_subscription(&pair);
+        let held = state.parent().unwrap().to_owned();
+        let target = tempfile::tempdir().unwrap();
+        if what == "state file" {
+            let real = target.path().join("state.json");
+            fs::rename(&state, &real).unwrap();
+            symlink(&real, &state).unwrap();
+        } else {
+            let moved = target.path().join("held");
+            copy_tree(&held, &moved);
+            fs::remove_dir_all(&held).unwrap();
+            symlink(&moved, &held).unwrap();
+        }
+        let before = tree(&pair.copy);
+        let report = pair.copy_run(&["setup", "--claim-root", "--dry-run"]);
+        assert_eq!(report["ok"], false, "{what}: {report}");
+        assert_eq!(
+            first_code(&report),
+            "ownership_conflict",
+            "{what}: {report}"
+        );
+        assert_eq!(
+            before,
+            tree(&pair.copy),
+            "{what}: refusal must write nothing"
+        );
+    }
+}
+
+#[test]
+fn a_valid_subscription_beside_a_tampered_backup_still_blocks_the_claim() {
+    let pair = Pair::new();
+    let sha = pair.preview();
+    let state = watch_subscription(&pair);
+    write_migration_backup(&pair, &backup_name("bad"), |backup| {
+        backup["version"] = json!(3);
+    });
+    let kept = fs::read(&state).unwrap();
+    assert_refused_unchanged(&pair, &["setup", "--claim-root", "--dry-run"]);
+    assert_refused_unchanged(&pair, &["setup", "--claim-root", "--expect", &sha]);
+    assert_eq!(fs::read(&state).unwrap(), kept);
 }
