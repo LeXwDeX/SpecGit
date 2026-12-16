@@ -6,7 +6,7 @@ and [release procedure](runtime/distribution/README.md).
 
 # Unreleased
 
-- Make the native `source-tests` CI phase report where it is stuck. Each Rust test executable now runs inside a 23-minute phase budget (below the CI step limit) with its output written straight to its log; a suite that exceeds the budget fails with its name, elapsed time and output tail, and later suites are not run. The console shows one line when each suite starts and ends, and a per-suite timing summary, slowest first. Test content, exit codes on success, retained logs and phase receipts are unchanged. (#1049)
+- Make the native `source-tests` CI phase report where it is stuck. Each Rust test executable now runs inside a 23-minute phase budget (below the CI step limit) with its output written straight to its log; a suite that exceeds the budget fails with its name, elapsed time and output tail, and later suites are not run. The console shows one line when each suite starts and ends, and a per-suite timing summary, slowest first. Test content, exit codes on success, the one-log-per-suite layout and phase receipts are unchanged; a suite's stdout and stderr now appear in its log in the order they were written instead of stdout first. (#1049)
 
 # 2.27.2
 

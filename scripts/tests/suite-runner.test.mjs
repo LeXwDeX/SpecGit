@@ -87,6 +87,16 @@ test('a failing suite with a large log reports only the output tail', t => {
   assert(failures[0].length < 70 * 1024);
 });
 
+test('an output tail cut inside a multi-byte character starts at the next whole character', t => {
+  const { suite, write } = fixture(t);
+  // 40000 two-byte characters plus one trailing byte put the 64 KiB cut inside a character.
+  const wide = suite('tests/wide.rs', 'process.stdout.write("\\u00e9".repeat(40000) + "\\n", () => process.exit(1))');
+  const { failures } = runSuites([wide], { cwd: process.cwd(), budgetMs: 60000, write });
+  assert.equal(failures.length, 1);
+  assert.match(failures[0], /\[earlier output omitted\]\né/);
+  assert.doesNotMatch(failures[0], /�/);
+});
+
 test('skipped suites are counted by position, and a final timeout does not claim later suites were skipped', t => {
   const { suite, lines, write } = fixture(t);
   const hang = 'setTimeout(() => {}, 120000)';

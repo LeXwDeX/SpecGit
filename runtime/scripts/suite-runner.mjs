@@ -14,9 +14,13 @@ function readTail(file) {
     const length = Math.min(size, tailBytes);
     const buffer = Buffer.alloc(length);
     const read = readSync(fd, buffer, 0, length, size - length);
-    const text = buffer.subarray(0, read).toString('utf8');
+    // A cut tail can begin inside a multi-byte UTF-8 character; skip its
+    // continuation bytes so the text does not start with a replacement mark.
+    let offset = 0;
+    if (size > length) while (offset < read && (buffer[offset] & 0xc0) === 0x80) offset += 1;
+    const text = buffer.subarray(offset, read).toString('utf8');
     return size > length ? '[earlier output omitted]\n' + text : text;
-  } catch { return ''; }
+  } catch (error) { return `[log unavailable: ${error.code ?? error.message}]`; }
   finally { if (fd !== undefined) closeSync(fd); }
 }
 
