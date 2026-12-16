@@ -337,14 +337,12 @@ fn stalled_stdin_cannot_hold_runtime_shutdown() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    if !output.stdout.is_empty() {
-        let v: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert!(
-            v.pointer("/hookSpecificOutput/permissionDecision")
-                .is_none()
-        );
-        assert!(v.get("decision").is_none());
-    }
+    // A read-deadline notice carries no host decision or context at all.
+    assert!(
+        output.stdout.is_empty(),
+        "stdout: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
 }
 #[test]
 fn project_setup_registers_a_working_native_hook_adapter() {

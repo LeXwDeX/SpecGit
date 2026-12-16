@@ -15,6 +15,9 @@ struct WatchProcess {
     identity: Identity,
     scenario: &'static str,
     started: std::time::Instant,
+    /// Whole-second wall clock read before the child was spawned; every clock
+    /// read the observer makes is at or after it.
+    spawned_at: u64,
     lease_deadline: Option<u64>,
 }
 impl WatchProcess {
@@ -25,6 +28,7 @@ impl WatchProcess {
     ) -> Self {
         let stdout = tempfile::tempfile().unwrap();
         let stderr = tempfile::tempfile().unwrap();
+        let spawned_at = watch_store::now();
         let child = command
             .stdout(stdout.try_clone().unwrap())
             .stderr(stderr.try_clone().unwrap())
@@ -37,6 +41,7 @@ impl WatchProcess {
             identity: identity.clone(),
             scenario,
             started: std::time::Instant::now(),
+            spawned_at,
             lease_deadline: None,
         }
     }
@@ -360,10 +365,10 @@ fn finish_watcher(child: &mut WatchProcess) {
     }
 }
 
-/// The observer's budget in whole seconds as it recorded it in its lease. The
-/// applied timeout is read from the persisted lease, not measured against a
-/// wall clock, so scheduling delay cannot change it.
-fn leased_budget_seconds(child: &mut WatchProcess) -> u64 {
+/// The lease the observer recorded. The applied timeout is read from the
+/// persisted lease, not measured against a wall clock, so scheduling delay
+/// cannot change it.
+fn recorded_lease(child: &mut WatchProcess) -> watch_store::Lease {
     loop {
         let state = watch_store::read(&child.identity).unwrap();
         if let Some(lease) = state
@@ -372,7 +377,7 @@ fn leased_budget_seconds(child: &mut WatchProcess) -> u64 {
             .filter(|l| l.pid == child.id())
         {
             child.lease_deadline = Some(lease.deadline);
-            return lease.deadline.saturating_sub(lease.started_at);
+            return lease.clone();
         }
         assert!(
             child.try_wait().unwrap().is_none(),
@@ -388,12 +393,14 @@ fn leased_budget_seconds(child: &mut WatchProcess) -> u64 {
     }
 }
 
-/// The observer computes its lease deadline from one whole-second clock read
-/// and records `started_at` from a later one, after taking the lease lock. When
-/// a second boundary falls between them the leased window is one second short
-/// of the applied budget, so both values prove that budget was applied.
-fn leased_budget_matches(leased: u64, applied: u64) -> bool {
-    (applied.saturating_sub(1)..=applied).contains(&leased)
+/// The observer computes its lease deadline as one whole-second clock read plus
+/// its budget, and records `started_at` from a later read, after taking the
+/// lease lock. That first read falls between the test's spawn and `started_at`,
+/// however long the observer was descheduled between them, so the deadline
+/// lies in that window shifted by the applied budget.
+fn lease_applies_budget(child: &WatchProcess, lease: &watch_store::Lease, applied: u64) -> bool {
+    (child.spawned_at.saturating_add(applied)..=lease.started_at.saturating_add(applied))
+        .contains(&lease.deadline)
 }
 
 #[test]
@@ -816,7 +823,9 @@ fn watch_action_kinds_match_the_report_schema() {
 fn watch_uses_project_observation_defaults_when_cli_values_are_omitted() {
     let f = acceptance::fixture_with_observation(
         "github",
-        "observation:\n  poll_seconds: 1\n  max_wait_seconds: 4\n  notify: []\n",
+        // A budget of several polls keeps the lease observable and leaves room
+        // for two polls even when the machine schedules them slowly.
+        "observation:\n  poll_seconds: 1\n  max_wait_seconds: 8\n  notify: []\n",
     );
     let initial = f.run(&watch("lifecycle"));
     let identity: Identity =
@@ -838,10 +847,10 @@ fn watch_uses_project_observation_defaults_when_cli_values_are_omitted() {
     // The applied `max_wait_seconds` is the lease's own window; the child then
     // times out by itself, bounded by that lease, so no wall-clock threshold
     // here depends on how fast the machine schedules it.
-    let budget = leased_budget_seconds(&mut child);
+    let lease = recorded_lease(&mut child);
     assert!(
-        leased_budget_matches(budget, 4),
-        "project max_wait_seconds was not applied: budget={budget} {}",
+        lease_applies_budget(&child, &lease, 8),
+        "project max_wait_seconds was not applied: lease={lease:?} {}",
         child.diagnostic()
     );
     finish_watcher(&mut child);
@@ -886,18 +895,20 @@ fn explicit_watch_values_override_project_observation_defaults() {
             "session-a",
             "--goal",
             "lifecycle",
+            // Below the project's poll_seconds, so an unapplied --poll-seconds
+            // makes this invalid instead of exiting 3 by timeout.
             "--timeout-seconds",
-            "2",
+            "4",
             "--poll-seconds",
             "1",
         ]),
         &identity,
         "explicit-observation-overrides",
     );
-    let budget = leased_budget_seconds(&mut child);
+    let lease = recorded_lease(&mut child);
     assert!(
-        leased_budget_matches(budget, 2),
-        "explicit timeout_seconds was not applied: budget={budget} {}",
+        lease_applies_budget(&child, &lease, 4),
+        "explicit timeout_seconds was not applied: lease={lease:?} {}",
         child.diagnostic()
     );
     finish_watcher(&mut child);
@@ -2128,6 +2139,10 @@ fn process_death_releases_lease_and_resume_rereads_before_delivery() {
             "lifecycle",
             "--poll-seconds",
             "15",
+            // The test kills the observer; this budget only bounds the wait for
+            // its first poll, which would otherwise be the 30-minute default.
+            "--timeout-seconds",
+            "120",
         ]),
         &identity,
         "process-death",
