@@ -880,7 +880,7 @@ fn watch_uses_project_observation_defaults_when_cli_values_are_omitted() {
 fn explicit_watch_values_override_project_observation_defaults() {
     let f = acceptance::fixture_with_observation(
         "github",
-        "observation:\n  poll_seconds: 5\n  max_wait_seconds: 20\n  notify: []\n",
+        "observation:\n  poll_seconds: 10\n  max_wait_seconds: 60\n  notify: []\n",
     );
     let initial = f.run(&watch("lifecycle"));
     let identity: Identity =
@@ -896,9 +896,11 @@ fn explicit_watch_values_override_project_observation_defaults() {
             "--goal",
             "lifecycle",
             // Below the project's poll_seconds, so an unapplied --poll-seconds
-            // makes this invalid instead of exiting 3 by timeout.
+            // makes this invalid instead of exiting 3 by timeout. Several polls
+            // long, like the defaults test, so a test thread descheduled for a
+            // few seconds still sees the live lease before the child times out.
             "--timeout-seconds",
-            "4",
+            "8",
             "--poll-seconds",
             "1",
         ]),
@@ -907,7 +909,7 @@ fn explicit_watch_values_override_project_observation_defaults() {
     );
     let lease = recorded_lease(&mut child);
     assert!(
-        lease_applies_budget(&child, &lease, 4),
+        lease_applies_budget(&child, &lease, 8),
         "explicit timeout_seconds was not applied: lease={lease:?} {}",
         child.diagnostic()
     );
