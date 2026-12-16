@@ -6,7 +6,7 @@ and [release procedure](runtime/distribution/README.md).
 
 # Unreleased
 
-- Document the recovery for `setup --claim-root` when a `watch` or a refreshing `inbox` is still writing a kept subscription state of the recorded root (`concurrent_edit`: stop it and preview again) and when a killed `watch` or `inbox` left a temporary state file naming that root (`ownership_conflict`: delete the named file by hand and preview again). No behavior changes. (#1040)
+- Document the recovery for `setup --claim-root` when a `watch`, a refreshing `inbox` or an `inbox --ack` is still writing a kept subscription state of the recorded root (`concurrent_edit`: stop it and preview again) and when a killed `watch` or `inbox` left a temporary state file naming that root (`ownership_conflict`: delete the named file by hand and preview again). No behavior changes. (#1040)
 
 # 2.27.1
 
