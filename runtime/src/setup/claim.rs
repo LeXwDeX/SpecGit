@@ -24,8 +24,6 @@ pub struct ClaimOptions {
 
 /// Records are small JSON documents; larger files are not inspected as state.
 const SCAN_FILE_LIMIT: u64 = 1_048_576;
-/// A migration backup holds up to 32 MiB of retired v1 assets, base64 encoded.
-const BACKUP_FILE_LIMIT: u64 = 48 * 1_048_576;
 /// The claim keeps at most this many bytes of migration backups in all. Each
 /// kept backup is streamed and hashed several times while the project lock is
 /// held, so the total bounds that work. It equals the 128 MiB read allowance of
@@ -105,7 +103,7 @@ pub(super) fn require_settled(state_root: &Path, message: &str) -> Result<(), Di
 /// byte only when it decodes in that format, its name is the digest it records
 /// and its root is the recorded or the current root.
 fn is_migration_backup(bytes: &[u8], name_digest: &str, recorded: &Path, current: &Path) -> bool {
-    backup::decode(bytes, BACKUP_FILE_LIMIT as usize).is_some_and(|archive| {
+    backup::decode(bytes).is_some_and(|archive| {
         archive.preview_sha256 == name_digest
             && (archive.root == recorded || archive.root == current)
     })
@@ -269,7 +267,7 @@ fn scan_for_recorded_root(
             let subscription = subscription_key(&path, &subscriptions);
             let kept = backup_digest.is_some() || subscription.is_some();
             let limit = if backup_digest.is_some() {
-                BACKUP_FILE_LIMIT
+                backup::file_limit() as u64
             } else if subscription.is_some() {
                 crate::declaration::MAX_BYTES as u64
             } else {

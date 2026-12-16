@@ -2421,6 +2421,50 @@ fn a_claim_streams_each_large_backup_a_fixed_number_of_times_however_many_record
     assert_eq!(doctor["ok"], true, "{doctor}");
 }
 
+/// A backup of exactly `size` bytes in the migrate format.
+fn write_migration_backup_of_size(pair: &Pair, seed: &str, size: usize) -> PathBuf {
+    let path = write_migration_backup(pair, &backup_name(seed), |_| {});
+    let base = fs::metadata(&path).unwrap().len() as usize;
+    write_migration_backup(pair, &backup_name(seed), |backup| {
+        let padded = backup["entries"][0]["base64"].as_str().unwrap().len() + (size - base);
+        backup["entries"][0]["base64"] = json!("A".repeat(padded));
+    })
+}
+
+/// Issue 1057: `migrate` refuses to write a backup above 48 MiB and the claim
+/// reads backups up to exactly that size. Both sides share one definition
+/// (`migration_assets::backup::FILE_LIMIT`, covered by its own unit test); this
+/// pins the value the claim applies to the files in `migration/`.
+#[test]
+fn the_claim_reads_a_backup_of_exactly_the_size_migrate_may_write_and_refuses_one_byte_more() {
+    const LIMIT: usize = 48 * 1_048_576;
+    let pair = Pair::new();
+    let backup = write_migration_backup_of_size(&pair, "limit", LIMIT);
+    assert_eq!(fs::metadata(&backup).unwrap().len() as usize, LIMIT);
+
+    let preview = pair.copy_run(&["setup", "--claim-root", "--dry-run"]);
+    assert_eq!(preview["ok"], true, "{preview}");
+    let retained = preview["evidence"]["retained_migration_backups"]
+        .as_array()
+        .unwrap();
+    assert_eq!(retained.len(), 1, "{preview}");
+    assert_eq!(retained[0]["path"], json!(backup), "{preview}");
+
+    write_migration_backup_of_size(&pair, "limit", LIMIT + 1);
+    let before = tree(&pair.copy);
+    let refused = pair.copy_run(&["setup", "--claim-root", "--dry-run"]);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(first_code(&refused), "ownership_conflict", "{refused}");
+    assert!(
+        refused["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("larger than the claim can verify"),
+        "{refused}"
+    );
+    assert_eq!(before, tree(&pair.copy), "a refused preview writes nothing");
+}
+
 #[test]
 fn backups_beyond_the_total_limit_refuse_the_claim_with_a_reason_and_no_write() {
     let pair = Pair::new();

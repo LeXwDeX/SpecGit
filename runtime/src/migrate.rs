@@ -357,6 +357,26 @@ async fn execute(options: Options, process: Process, cwd: &Path) -> Result<Repor
     };
     let planned_changes: Vec<_> = changes.iter().map(|c| json!({"path":c.path,"before_sha256":c.before.digest(),"after_sha256":c.after.as_deref().map(hash)})).collect();
     let fingerprint = hash(&serde_json::to_vec(&json!({"context":context,"items":inventory.items,"declaration":declaration,"remote":remote,"retire_only":options.retire_only,"planned_changes":planned_changes})).map_err(|_| Diagnostic::input("Cannot encode migration preview."))?);
+    // The complete bounded inventory, including preserved drafts/policy, is saved
+    // before anything is retired. Encode it now, before any lock or write: a
+    // backup above the size a root claim reads is refused here, by preview and
+    // apply alike, and leaves nothing behind.
+    let backup_bytes = backup::encode(&backup::Archive {
+        version: backup::VERSION,
+        root: root.clone(),
+        git_dir: git_dir.clone(),
+        preview_sha256: fingerprint.clone(),
+        entries: inventory
+            .snapshots
+            .iter()
+            .map(|(path, s)| backup::Entry {
+                path: path.clone(),
+                sha256: s.digest(),
+                base64: s.bytes.as_deref().map(|b| STANDARD.encode(b)),
+                readonly: s.permissions.as_ref().map(|p| p.readonly()),
+            })
+            .collect(),
+    });
     let mut evidence = json!({"local_exclusion":local_exclusion,"preview_sha256":fingerprint,"context":context,"inventory":inventory.items,"planned_changes":planned_changes,"unprovable_assets":inventory.blockers,"probes":probes,"remote_retirement":remote,"declaration":declaration,"retired_policy_semantics":["custom_completion","independent_closure","derived_repairs","aggregate_scopes","cross_head_reuse_receipts"],"legacy_work":{"delivery":old.delivery,"issues":old.issues,"request":old.pr,"disposition":"preserved_for_v1_not_adopted"},"native_writes":false,"v1_executable":"preserved","written":false});
     let blocked = remote_error.is_some()
         || !inventory.blockers.is_empty()
@@ -368,6 +388,27 @@ async fn execute(options: Options, process: Process, cwd: &Path) -> Result<Repor
                 && !(p.status == probe::Capability::NotChecked
                     && unchecked_forge.contains(&p.operation))
         });
+    // A refused backup still reports the inventory, so the assets its remedy
+    // names (the largest, or those with the longest paths) can be found there,
+    // and still names, after the size, what the blocked preview or apply below
+    // would report.
+    let backup_bytes = match backup_bytes {
+        Ok(bytes) => bytes,
+        Err(diagnostic) => {
+            let mut report = Report::failure("migrate", diagnostic);
+            if blocked {
+                report.diagnostics.push(if options.apply {
+                    failure("A v2 activation cannot leave old or unprovable integration active.")
+                } else {
+                    remote_error.clone().unwrap_or_else(|| {
+                        failure("The preview contains unretired or unprovable v1 integration.")
+                    })
+                });
+            }
+            report.evidence = evidence;
+            return Ok(report);
+        }
+    };
     if !options.apply {
         let mut report = Report::success(
             "migrate",
@@ -460,28 +501,8 @@ async fn execute(options: Options, process: Process, cwd: &Path) -> Result<Repor
             "Shared hook configuration changed before migration.",
         ));
     }
-    // Save the complete bounded inventory, including preserved drafts/policy, before retiring anything.
-    let archive = backup::Archive {
-        version: backup::VERSION,
-        root: root.clone(),
-        git_dir: git_dir.clone(),
-        preview_sha256: fingerprint.clone(),
-        entries: inventory
-            .snapshots
-            .iter()
-            .map(|(path, s)| backup::Entry {
-                path: path.clone(),
-                sha256: s.digest(),
-                base64: s.bytes.as_deref().map(|b| STANDARD.encode(b)),
-                readonly: s.permissions.as_ref().map(|p| p.readonly()),
-            })
-            .collect(),
-    };
     let archive_path = backup::path(&private, &fingerprint);
-    changes.insert(
-        0,
-        Change::new(archive_path.clone(), Some(backup::encode(&archive)?))?,
-    );
+    changes.insert(0, Change::new(archive_path.clone(), Some(backup_bytes))?);
     let applied = store.apply_checked(changes, |_| {
         if process.cancellation.is_cancelled() {
             Err(Diagnostic::new(

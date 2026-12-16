@@ -1434,3 +1434,124 @@ fn a_real_migrate_backup_is_kept_when_the_copied_project_is_claimed() {
         "the backup is kept as found"
     );
 }
+
+/// Every file below `root`, `.git` included, by path.
+fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(base: &Path, dir: &Path, out: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(base, &path, out);
+            } else {
+                out.insert(
+                    path.strip_prefix(base).unwrap().to_owned(),
+                    fs::read(&path).unwrap(),
+                );
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+/// `migrate` with the backup size bound lowered to 1024 bytes.
+fn migrate_under_backup_limit(f: &Fixture, path: &Path, extra: &[&str]) -> Value {
+    let mut args = vec!["migrate", "--config-file", path.to_str().unwrap()];
+    args.extend(extra);
+    let out = f
+        .feature_command(&args)
+        .env("SPECGIT_FIXTURE_BACKUP_LIMIT", "1024")
+        .output()
+        .unwrap();
+    let value = serde_json::from_slice::<Value>(&out.stdout)
+        .unwrap_or_else(|_| panic!("stdout={:?} stderr={:?}", out.stdout, out.stderr));
+    assert_eq!(value["exit"].as_i64(), out.status.code().map(i64::from));
+    value
+}
+
+/// A preview that is both blocked and over the backup bound fails with
+/// `input_limit` first and still names the blocking integration after it, so
+/// shrinking the backup does not reveal a second refusal.
+#[test]
+fn an_oversized_backup_refusal_still_names_what_blocks_the_migration() {
+    let (f, path) = fixture("github");
+    fs::write(
+        f.root.join(".github/workflows/user-writer.yml"),
+        "name: mine\nrun: node specgit-completion.js\n",
+    )
+    .unwrap();
+    let blocked = preview(&f, &path, &[]);
+    assert_eq!(blocked["status"], "preview_blocked", "{blocked}");
+
+    let refused = migrate_under_backup_limit(&f, &path, &[]);
+    assert_eq!(refused["exit"], 2, "{refused}");
+    assert_eq!(refused["status"], "invalid_input", "{refused}");
+    let diagnostics = refused["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 2, "{refused}");
+    assert_eq!(diagnostics[0]["code"], "input_limit");
+    assert!(
+        diagnostics[1]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unretired or unprovable v1 integration"),
+        "{refused}"
+    );
+}
+
+/// Issue 1057: a backup `setup --claim-root` could not read back is never
+/// written. The size bound is lowered through the test fixture so the real
+/// command can exceed it; the production value is covered by the unit test in
+/// `migration_assets` and by `tests/claim_root.rs`.
+#[test]
+fn a_backup_above_the_size_the_claim_reads_is_refused_before_anything_is_written() {
+    let (f, path) = fixture("github");
+    let p = preview(&f, &path, &[]);
+    assert_eq!(p["exit"], 0, "{p}");
+    let before = tree(&f.root);
+    let git_dir = PathBuf::from(git(&f.root, &["rev-parse", "--absolute-git-dir"]));
+    assert!(!git_dir.join("specgit-v2").exists());
+    let limited = |extra: &[&str]| migrate_under_backup_limit(&f, &path, extra);
+
+    // The preview already says the backup cannot be written.
+    let refused_preview = limited(&[]);
+    assert_eq!(refused_preview["ok"], false, "{refused_preview}");
+    assert_eq!(refused_preview["diagnostics"][0]["code"], "input_limit");
+    assert_eq!(refused_preview["diagnostics"][0]["operation"], "migration");
+    assert_eq!(refused_preview["exit"], 2, "{refused_preview}");
+    assert_eq!(
+        refused_preview["evidence"]["written"], false,
+        "{refused_preview}"
+    );
+    assert!(
+        refused_preview["evidence"]["inventory"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()),
+        "the refusal still lists the inventory: {refused_preview}"
+    );
+
+    // Applying the reviewed digest is refused with no lock, backup, transaction
+    // or retirement.
+    let digest = p["evidence"]["preview_sha256"].as_str().unwrap();
+    let refused = limited(&["--apply", "--expect", digest]);
+    assert_eq!(refused["ok"], false, "{refused}");
+    let diagnostic = &refused["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "input_limit", "{refused}");
+    let message = diagnostic["message"].as_str().unwrap();
+    assert!(message.contains("above the 1024 byte bound"), "{message}");
+    assert!(
+        diagnostic["remedy"]
+            .as_str()
+            .unwrap()
+            .contains("Nothing was written")
+    );
+    assert!(!git_dir.join("specgit-v2").exists(), "no state was created");
+    assert_eq!(before, tree(&f.root), "no file changed");
+
+    // The refusal is not sticky: the same digest applies under the real bound
+    // and writes the backup.
+    let applied = apply(&f, &path, &p, &[]);
+    assert_eq!(applied["exit"], 0, "{applied}");
+    let backup = PathBuf::from(applied["evidence"]["backup"].as_str().unwrap());
+    assert!(backup.is_file());
+}
