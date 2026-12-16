@@ -224,7 +224,9 @@ pub fn read(identity: &Identity) -> Result<Option<State>, Diagnostic> {
     validate(&state, identity)?;
     Ok(Some(state))
 }
-fn validate(state: &State, identity: &Identity) -> Result<(), Diagnostic> {
+/// The bounds `watch` enforces on a stored state beyond its typed shape; a
+/// state that fails them is malformed, not a subscription record.
+pub(crate) fn validate(state: &State, identity: &Identity) -> Result<(), Diagnostic> {
     if state.version != 2
         || state.identity != *identity
         || state.events.len() > MAX_EVENTS

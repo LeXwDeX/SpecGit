@@ -99,7 +99,7 @@ only on a lower layer. Layer 0 contains pure rules and models.
 | `report` | 0 | `diagnostic`, `observation_model` |
 | `selection` | 2 | `assets`, `declaration`, `delivery_model`, `diagnostic`, `identity`, `input`, `project` |
 | `self_update` | 2 | `assets`, `diagnostic`, `process`, `report`, `skill` |
-| `setup` | 8 | `assets`, `config`, `declaration`, `diagnostic`, `guard`, `guidance`, `input`, `local_exclude`, `process`, `project`, `project_receipt`, `prompts`, `report`, `skill` |
+| `setup` | 8 | `assets`, `config`, `declaration`, `diagnostic`, `guard`, `guidance`, `input`, `local_exclude`, `process`, `project`, `project_receipt`, `prompts`, `report`, `skill`, `watch_store` |
 | `skill` | 2 | `assets`, `diagnostic`, `report` |
 | `spec` | 0 | `declaration`, `diagnostic`, `identity`, `label_rules`, `template_rules` |
 | `template_rules` | 0 | `declaration` |
@@ -166,6 +166,7 @@ flowchart TD
   setup --> guard
   setup --> project_receipt
   setup --> declaration
+  setup --> watch_store
   config --> project_receipt
   guard --> config
   guard --> project
