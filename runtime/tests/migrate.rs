@@ -1455,6 +1455,48 @@ fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
     out
 }
 
+/// `migrate` with the backup size bound lowered to 1024 bytes.
+fn migrate_under_backup_limit(f: &Fixture, path: &Path, extra: &[&str]) -> Value {
+    let mut args = vec!["migrate", "--config-file", path.to_str().unwrap()];
+    args.extend(extra);
+    let out = f
+        .feature_command(&args)
+        .env("SPECGIT_FIXTURE_BACKUP_LIMIT", "1024")
+        .output()
+        .unwrap();
+    serde_json::from_slice::<Value>(&out.stdout)
+        .unwrap_or_else(|_| panic!("stdout={:?} stderr={:?}", out.stdout, out.stderr))
+}
+
+/// A preview that is both blocked and over the backup bound fails with
+/// `input_limit` first and still names the blocking integration after it, so
+/// shrinking the backup does not reveal a second refusal.
+#[test]
+fn an_oversized_backup_refusal_still_names_what_blocks_the_migration() {
+    let (f, path) = fixture("github");
+    fs::write(
+        f.root.join(".github/workflows/user-writer.yml"),
+        "name: mine\nrun: node specgit-completion.js\n",
+    )
+    .unwrap();
+    let blocked = preview(&f, &path, &[]);
+    assert_eq!(blocked["status"], "preview_blocked", "{blocked}");
+
+    let refused = migrate_under_backup_limit(&f, &path, &[]);
+    assert_eq!(refused["exit"], 2, "{refused}");
+    assert_eq!(refused["status"], "invalid_input", "{refused}");
+    let diagnostics = refused["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 2, "{refused}");
+    assert_eq!(diagnostics[0]["code"], "input_limit");
+    assert!(
+        diagnostics[1]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unretired or unprovable v1 integration"),
+        "{refused}"
+    );
+}
+
 /// Issue 1057: a backup `setup --claim-root` could not read back is never
 /// written. The size bound is lowered through the test fixture so the real
 /// command can exceed it; the production value is covered by the unit test in
@@ -1467,17 +1509,7 @@ fn a_backup_above_the_size_the_claim_reads_is_refused_before_anything_is_written
     let before = tree(&f.root);
     let git_dir = PathBuf::from(git(&f.root, &["rev-parse", "--absolute-git-dir"]));
     assert!(!git_dir.join("specgit-v2").exists());
-    let limited = |extra: &[&str]| {
-        let mut args = vec!["migrate", "--config-file", path.to_str().unwrap()];
-        args.extend(extra);
-        let out = f
-            .feature_command(&args)
-            .env("SPECGIT_FIXTURE_BACKUP_LIMIT", "1024")
-            .output()
-            .unwrap();
-        serde_json::from_slice::<Value>(&out.stdout)
-            .unwrap_or_else(|_| panic!("stdout={:?} stderr={:?}", out.stdout, out.stderr))
-    };
+    let limited = |extra: &[&str]| migrate_under_backup_limit(&f, &path, extra);
 
     // The preview already says the backup cannot be written.
     let refused_preview = limited(&[]);

@@ -378,16 +378,6 @@ async fn execute(options: Options, process: Process, cwd: &Path) -> Result<Repor
             .collect(),
     });
     let mut evidence = json!({"local_exclusion":local_exclusion,"preview_sha256":fingerprint,"context":context,"inventory":inventory.items,"planned_changes":planned_changes,"unprovable_assets":inventory.blockers,"probes":probes,"remote_retirement":remote,"declaration":declaration,"retired_policy_semantics":["custom_completion","independent_closure","derived_repairs","aggregate_scopes","cross_head_reuse_receipts"],"legacy_work":{"delivery":old.delivery,"issues":old.issues,"request":old.pr,"disposition":"preserved_for_v1_not_adopted"},"native_writes":false,"v1_executable":"preserved","written":false});
-    // A refused backup still reports the inventory, so the assets its remedy
-    // names (the largest, or those with the longest paths) can be found there.
-    let backup_bytes = match backup_bytes {
-        Ok(bytes) => bytes,
-        Err(diagnostic) => {
-            let mut report = Report::failure("migrate", diagnostic);
-            report.evidence = evidence;
-            return Ok(report);
-        }
-    };
     let blocked = remote_error.is_some()
         || !inventory.blockers.is_empty()
         || remote
@@ -398,6 +388,27 @@ async fn execute(options: Options, process: Process, cwd: &Path) -> Result<Repor
                 && !(p.status == probe::Capability::NotChecked
                     && unchecked_forge.contains(&p.operation))
         });
+    // A refused backup still reports the inventory, so the assets its remedy
+    // names (the largest, or those with the longest paths) can be found there,
+    // and still names, after the size, what the blocked preview or apply below
+    // would report.
+    let backup_bytes = match backup_bytes {
+        Ok(bytes) => bytes,
+        Err(diagnostic) => {
+            let mut report = Report::failure("migrate", diagnostic);
+            if blocked {
+                report.diagnostics.push(if options.apply {
+                    failure("A v2 activation cannot leave old or unprovable integration active.")
+                } else {
+                    remote_error.clone().unwrap_or_else(|| {
+                        failure("The preview contains unretired or unprovable v1 integration.")
+                    })
+                });
+            }
+            report.evidence = evidence;
+            return Ok(report);
+        }
+    };
     if !options.apply {
         let mut report = Report::success(
             "migrate",
