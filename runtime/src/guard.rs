@@ -450,8 +450,20 @@ pub(crate) async fn plan_named_with_executable(
             ));
         }
         let mut change = Change::new(path.clone(), None)?;
+        let site = HookSite {
+            owner: &root,
+            stage,
+            path: &path,
+        };
         let before = std::str::from_utf8(change.before.bytes.as_deref().unwrap_or_default())
-            .map_err(|_| rejected("The existing Git hook is not UTF-8 and was preserved."))?;
+            .map_err(|_| {
+                // A recorded guard hook is reported as `doctor` reports it.
+                if old.is_some() && !uninstall {
+                    site.not_utf8()
+                } else {
+                    rejected("The existing Git hook is not UTF-8 and was preserved.")
+                }
+            })?;
         let next_block = if uninstall {
             String::new()
         } else {
@@ -462,11 +474,6 @@ pub(crate) async fn plan_named_with_executable(
         let exact_generated = old.is_some_and(|old| before == format!("#!/bin/sh\n{}", old.block));
         let (after, created) = if let Some(old) = old {
             if !uninstall {
-                let site = HookSite {
-                    owner: &root,
-                    stage,
-                    path: &path,
-                };
                 // A recorded hook that is gone is reported as `doctor` reports it,
                 // not as a hook without a shebang.
                 if change.before.bytes.is_none() {
@@ -475,9 +482,11 @@ pub(crate) async fn plan_named_with_executable(
                 hook_shebang(site, before)?;
             }
             if before.matches(&old.block).count() != 1 {
-                return Err(rejected(
-                    "An owned SpecGit Git-hook block was edited, removed, or duplicated.",
-                ));
+                return Err(if uninstall {
+                    rejected("An owned SpecGit Git-hook block was edited, removed, or duplicated.")
+                } else {
+                    site.block_missing()
+                });
             }
             (
                 before.replacen(&old.block, if uninstall { "" } else { &next_block }, 1),
@@ -490,15 +499,7 @@ pub(crate) async fn plan_named_with_executable(
                 return Err(owned_elsewhere(&path, &owner));
             }
             (
-                insert_after_shebang(
-                    HookSite {
-                        owner: &root,
-                        stage,
-                        path: &path,
-                    },
-                    before,
-                    &next_block,
-                )?,
+                insert_after_shebang(site, before, &next_block)?,
                 change.before.bytes.is_none(),
             )
         };
@@ -823,17 +824,13 @@ pub async fn health_plan(
         // marker at all (its block removed, or the file gone) is judged too when
         // a sibling's guard record still names it: the guard it borrows is gone.
         let mut borrowed = Vec::new();
+        // The worktrees are enumerated once for both hooks and both lookups.
+        let candidates = record_candidates(process, &root).await?;
         for stage in ["pre-commit", "pre-push"] {
             let path = hook_root.join(stage);
             let snapshot = Snapshot::read(&path)?;
-            let marker = b"specgit-v2:pre-";
-            let marked = snapshot
-                .bytes
-                .as_deref()
-                .is_some_and(|contents| contents.windows(marker.len()).any(|part| part == marker));
-            if marked {
-                let Some((owner_root, block)) = owner_record(process, &root, &path, true).await?
-                else {
+            if carries_marker(&snapshot) {
+                let Some((owner_root, block)) = owner_record_in(&candidates, &path, true)? else {
                     return Err(Diagnostic::new(
                         Code::OwnershipConflict,
                         "git_guard_health",
@@ -845,9 +842,7 @@ pub async fn health_plan(
                     ));
                 };
                 borrowed.push((stage, path, snapshot, owner_root, block));
-            } else if let Some((owner_root, block)) =
-                owner_record(process, &root, &path, false).await?
-            {
+            } else if let Some((owner_root, block)) = owner_record_in(&candidates, &path, false)? {
                 borrowed.push((stage, path, snapshot, owner_root, block));
             }
         }
@@ -965,11 +960,79 @@ fn permission_bits(permission: &std::fs::Permissions) -> bool {
     permission.readonly()
 }
 
-/// The sibling worktree whose guard receipt records this shared hook file.
+/// The worktree whose guard receipt proves this shared hook file, chosen as
+/// `owner_record_in` describes (the current worktree's own receipts compete on
+/// the same path order as its siblings').
 async fn owner(process: &Process, root: &Path, hook: &Path) -> Result<Option<PathBuf>, Diagnostic> {
     Ok(owner_record(process, root, hook, true)
         .await?
         .map(|(owner_root, _)| owner_root))
+}
+
+/// Whether the hook file carries any SpecGit guard marker.
+fn carries_marker(snapshot: &Snapshot) -> bool {
+    let marker = b"specgit-v2:pre-";
+    snapshot
+        .bytes
+        .as_deref()
+        .is_some_and(|contents| contents.windows(marker.len()).any(|part| part == marker))
+}
+
+/// The worktree whose guard receipt a worktree that has none of its own borrows
+/// the shared guard hooks from: the proved owner of `pre-commit`, or, when that
+/// hook carries no marker at all (its block removed, or the file gone), the
+/// worktree whose record still names it. A marked hook that no record proves has
+/// no owner here, as in `doctor`, which reports it as `ownership_conflict`.
+async fn borrowed_owner(
+    process: &Process,
+    root: &Path,
+    hooks: &Path,
+) -> Result<Option<PathBuf>, Diagnostic> {
+    let pre_commit = hooks.join("pre-commit");
+    // The worktrees are enumerated once for both lookups.
+    let candidates = record_candidates(process, root).await?;
+    if let Some((owner, _)) = owner_record_in(&candidates, &pre_commit, true)? {
+        return Ok(Some(owner));
+    }
+    if carries_marker(&Snapshot::read(&pre_commit)?) {
+        return Ok(None);
+    }
+    Ok(owner_record_in(&candidates, &pre_commit, false)?.map(|(owner_root, _)| owner_root))
+}
+
+/// A worktree and where its guard receipts live.
+struct RecordCandidate {
+    root: PathBuf,
+    private_root: PathBuf,
+    hooks: PathBuf,
+}
+
+/// The sibling worktrees, then the current one (its shared and its own private
+/// root), whose guard receipts may record a shared hook.
+async fn record_candidates(
+    process: &Process,
+    root: &Path,
+) -> Result<Vec<RecordCandidate>, Diagnostic> {
+    let mut candidates: Vec<_> = config::worktree::siblings(process, root)
+        .await?
+        .into_iter()
+        .map(|s| RecordCandidate {
+            root: s.root,
+            private_root: s.private_root,
+            hooks: s.hooks,
+        })
+        .collect();
+    candidates.push(RecordCandidate {
+        root: root.to_owned(),
+        private_root: config::worktree::shared_setup_guard_private(process, root).await?,
+        hooks: config::worktree::hooks(process, root).await?,
+    });
+    candidates.push(RecordCandidate {
+        root: root.to_owned(),
+        private_root: config::worktree::private_root(process, root).await?,
+        hooks: config::worktree::hooks(process, root).await?,
+    });
+    Ok(candidates)
 }
 
 /// The worktree whose guard receipt records this shared hook file, with the
@@ -980,6 +1043,21 @@ async fn owner(process: &Process, root: &Path, hook: &Path) -> Result<Option<Pat
 async fn owner_record(
     process: &Process,
     root: &Path,
+    hook: &Path,
+    proved: bool,
+) -> Result<Option<(PathBuf, String)>, Diagnostic> {
+    owner_record_in(&record_candidates(process, root).await?, hook, proved)
+}
+
+/// `owner_record` over worktrees that were already enumerated. When several
+/// receipts record the hook (legacy copies in sibling worktrees), the owner is
+/// the one with the first checkout path (`Path` order, component by component),
+/// then the first receipt file name (`guard-hooks.json` before
+/// `setup-guard-hooks.json`). The choice depends only on those paths, never on
+/// the order `git worktree list` happens to return them in, so every worktree
+/// names the same owner.
+fn owner_record_in(
+    candidates: &[RecordCandidate],
     hook: &Path,
     proved: bool,
 ) -> Result<Option<(PathBuf, String)>, Diagnostic> {
@@ -995,22 +1073,13 @@ async fn owner_record(
         (None, true) => return Ok(None),
         (None, false) => Vec::new(),
     };
-    let mut candidates: Vec<_> = config::worktree::siblings(process, root)
-        .await?
-        .into_iter()
-        .map(|s| (s.root, s.private_root, s.hooks))
-        .collect();
-    candidates.push((
-        root.to_owned(),
-        config::worktree::shared_setup_guard_private(process, root).await?,
-        config::worktree::hooks(process, root).await?,
-    ));
-    candidates.push((
-        root.to_owned(),
-        config::worktree::private_root(process, root).await?,
-        config::worktree::hooks(process, root).await?,
-    ));
-    for (owner_root, private_root, hooks) in candidates {
+    let mut found: Option<(&Path, &str, String)> = None;
+    for RecordCandidate {
+        root: owner_root,
+        private_root,
+        hooks,
+    } in candidates
+    {
         for name in ["guard-hooks.json", "setup-guard-hooks.json"] {
             let Some(bytes) = Snapshot::read(&private_root.join(name))?.bytes else {
                 continue;
@@ -1035,9 +1104,9 @@ async fn owner_record(
                     && recorded.path.file_name() == hook.file_name()
                     && matches!((recorded.path.parent().map(Path::canonicalize), hook.parent().map(Path::canonicalize)), (Some(Ok(a)), Some(Ok(b))) if a == b));
             let same_root = hook.parent().is_some_and(|parent| {
-            hooks == parent
-                || matches!((hooks.canonicalize(), parent.canonicalize()), (Ok(a), Ok(b)) if a == b)
-        });
+                hooks == parent
+                    || matches!((hooks.canonicalize(), parent.canonicalize()), (Ok(a), Ok(b)) if a == b)
+            });
             if same_path
                 && same_root
                 && valid_block(stage, &recorded.block)
@@ -1047,12 +1116,15 @@ async fn owner_record(
                         .filter(|part| *part == recorded.block.as_bytes())
                         .count()
                         == 1)
+                && found.as_ref().is_none_or(|(first, first_name, _)| {
+                    (owner_root.as_path(), name) < (*first, *first_name)
+                })
             {
-                return Ok(Some((owner_root, recorded.block.clone())));
+                found = Some((owner_root, name, recorded.block.clone()));
             }
         }
     }
-    Ok(None)
+    Ok(found.map(|(owner_root, _, block)| (owner_root.to_owned(), block)))
 }
 
 fn owned_elsewhere(hook: &Path, owner: &Path) -> Diagnostic {
@@ -2555,7 +2627,7 @@ async fn setup_plan_inner(
     }
     // Independent installations are only borrowed, never rewritten by setup.
     if existing.bytes.is_none()
-        && let Some(owner_root) = owner(process, root, &hooks.join("pre-commit")).await?
+        && let Some(owner_root) = borrowed_owner(process, root, &hooks).await?
     {
         let owner_private = config::worktree::private_root(process, &owner_root).await?;
         let independent = owner_private.join("guard-hooks.json");
@@ -2816,5 +2888,79 @@ mod regranted_generation_tests {
             )
         );
         assert_ne!(first, regranted_generation(&"b".repeat(64), &regrants));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod owner_record_tests {
+    use super::*;
+
+    /// Receipts of several worktrees that all record the same shared hook.
+    fn candidates(directory: &Path, owners: &[&str]) -> Vec<RecordCandidate> {
+        let hooks = directory.join("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        owners
+            .iter()
+            .map(|owner| {
+                let private_root = directory.join("private").join(owner);
+                std::fs::create_dir_all(&private_root).unwrap();
+                let hooks_map: BTreeMap<_, _> = ["pre-commit", "pre-push"]
+                    .into_iter()
+                    .map(|stage| {
+                        (
+                            stage.to_owned(),
+                            HookReceipt {
+                                path: hooks.join(stage),
+                                block: format!(
+                                    "# >>> specgit-v2:{stage}:start >>>\nspecgit guard --stage {stage} || exit $?\n# <<< specgit-v2:{stage}:end <<<\n"
+                                ),
+                                created: false,
+                                original_empty: false,
+                            },
+                        )
+                    })
+                    .collect();
+                let receipt = Receipt {
+                    version: 1,
+                    generation: None,
+                    hooks: hooks_map,
+                };
+                std::fs::write(
+                    private_root.join("guard-hooks.json"),
+                    serde_json::to_vec(&receipt).unwrap(),
+                )
+                .unwrap();
+                RecordCandidate {
+                    root: PathBuf::from("/worktrees").join(owner),
+                    private_root,
+                    hooks: hooks.clone(),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn several_receipts_naming_one_hook_choose_the_first_checkout_path_in_any_order() {
+        let temporary = tempfile::tempdir().unwrap();
+        let directory = temporary.path().canonicalize().unwrap();
+        let mut all = candidates(&directory, &["m", "z", "a", "q"]);
+        let hook = directory.join("hooks/pre-push");
+        // The hook lost its block: only the records name the owner.
+        std::fs::write(&hook, "#!/bin/sh\n").unwrap();
+        for _ in 0..all.len() {
+            all.rotate_left(1);
+            let (owner, _) = owner_record_in(&all, &hook, false).unwrap().unwrap();
+            assert_eq!(owner, PathBuf::from("/worktrees/a"));
+        }
+        all.reverse();
+        let (owner, _) = owner_record_in(&all, &hook, false).unwrap().unwrap();
+        assert_eq!(owner, PathBuf::from("/worktrees/a"));
+        // A record that does not name the hook (another hooks directory) is not chosen.
+        all.iter_mut()
+            .find(|c| c.root.ends_with("a"))
+            .unwrap()
+            .hooks = directory.join("elsewhere");
+        let (owner, _) = owner_record_in(&all, &hook, false).unwrap().unwrap();
+        assert_eq!(owner, PathBuf::from("/worktrees/m"));
     }
 }

@@ -1824,15 +1824,25 @@ its own, and the shared hooks carry a guard block that a sibling worktree's guar
 record proves) applies the same check to the shared hook, including when the
 hook file or its guard block is gone while a sibling's record still names it;
 the remedy states that the repair is made in the worktree that owns the guard.
+When several worktrees' receipts record the same hook, the worktree named is the
+one with the first checkout path (paths compared component by component), then
+the first receipt file name, whatever order Git lists the worktrees in.
 Like any `unknown` check, this blocks `doctor --fix` in that worktree until the
 owner repairs the hook. A setup in a linked worktree that would borrow such a
 guard, and `setup --claim-root`, refuse it the same way; a setup that refreshes
-the hooks it owns still adds a missing owner execute bit itself (below) and
-reports only the missing-file and shebang findings. Doctor changes nothing and,
+the hooks it owns, like `guard --install` refreshing its own record, still adds
+a missing owner execute bit itself (below) and reports the other findings
+(missing file, invalid UTF-8, shebang, block) as `doctor` does, so a hook that
+also lacks the owner's execute bit is reported there for its next finding,
+where `doctor` reports the execute bit first. Doctor changes nothing and,
 in the worktree that holds the record, judges the evidence before it proves ownership, so the
 remedy covers both causes; a borrowing worktree first needs the owner's record
 to identify the guard, so a shared hook that still carries a guard block that
-record no longer matches reports `ownership_conflict` instead. A hook changed after it was recorded (the
+record no longer matches reports `ownership_conflict` instead. A setup in a
+borrowing worktree does not report that case the same way: it exits 1 with
+`evidence_rejected`, the generic "An unowned SpecGit Git-hook marker already
+exists." text when that hook is `pre-commit`, otherwise the finding for the
+first hook that fails the owner's record. A hook changed after it was recorded (the
 record holds the owner's execute bit) is repaired by restoring the recorded
 mode, for example `chmod u+x` when only the owner's execute bit was removed.
 A record that itself lacks the owner's execute bit (left by an earlier version)

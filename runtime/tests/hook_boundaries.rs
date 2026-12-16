@@ -1785,6 +1785,124 @@ fn setup_refresh_reports_a_deleted_recorded_hook_as_doctor_does() {
     assert_eq!(write_snapshot(&f.root), before, "setup wrote");
 }
 
+/// A linked worktree's setup that would borrow a guard whose shared hook lost
+/// its block or file, while the owner's record still names it, returns the
+/// finding `doctor` reports there (`evidence_rejected`), not a generic refusal,
+/// whichever of the two hooks is damaged, and writes nothing. With both hooks
+/// damaged it used to install a guard of its own over the recorded hooks.
+#[cfg(unix)]
+#[test]
+fn setup_in_a_borrowing_worktree_reports_a_damaged_shared_hook_as_doctor_does() {
+    for stages in [
+        &["pre-commit"][..],
+        &["pre-push"],
+        &["pre-commit", "pre-push"],
+    ] {
+        for damage in ["block", "file"] {
+            let (f, _parent, sibling) = owner_with_borrower(0o755);
+            let stage = stages.join("+");
+            // `doctor` and setup report the first damaged hook.
+            let path = f.root.join(".git/hooks").join(stages[0]);
+            for damaged in stages {
+                let damaged = f.root.join(".git/hooks").join(damaged);
+                if damage == "block" {
+                    fs::write(&damaged, "#!/bin/sh\necho kept\n").unwrap();
+                    fs::set_permissions(
+                        &damaged,
+                        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+                    )
+                    .unwrap();
+                } else {
+                    fs::remove_file(&damaged).unwrap();
+                }
+            }
+            let before = write_snapshot(&f.root);
+            let check = doctor_guard(&f, &sibling);
+            assert_eq!(check["status"], "unknown", "{stage} {damage}: {check}");
+            assert_eq!(
+                check["diagnostic"]["code"], "evidence_rejected",
+                "{stage} {damage}: {check}"
+            );
+            let refused = run_in(&f, &sibling, &SETUP_GUARD);
+            assert_eq!(refused["exit"], 1, "{stage} {damage}: {refused}");
+            let diagnostic = &refused["diagnostics"][0];
+            assert_eq!(
+                diagnostic["code"], "evidence_rejected",
+                "{stage} {damage}: {refused}"
+            );
+            assert_eq!(
+                diagnostic["message"], check["diagnostic"]["message"],
+                "{stage} {damage}: {refused}"
+            );
+            assert_eq!(
+                diagnostic["remedy"], check["diagnostic"]["remedy"],
+                "{stage} {damage}: {refused}"
+            );
+            assert!(
+                diagnostic["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(path.to_str().unwrap()),
+                "{stage} {damage}: {refused}"
+            );
+            assert_eq!(
+                write_snapshot(&f.root),
+                before,
+                "{stage} {damage}: setup wrote"
+            );
+        }
+    }
+}
+
+/// A setup that refreshes its own guard reports a recorded hook that lost its
+/// managed block, or is not valid UTF-8, as `doctor` does, not with the generic
+/// Issue-selection remedy, and writes nothing.
+#[cfg(unix)]
+#[test]
+fn setup_refresh_reports_a_damaged_recorded_hook_as_doctor_does() {
+    for stage in ["pre-commit", "pre-push"] {
+        for (damage, contents, expected) in [
+            (
+                "block",
+                b"#!/bin/sh\necho kept\n".to_vec(),
+                "managed block exactly once",
+            ),
+            ("utf8", b"#!/bin/sh\n\xff\n".to_vec(), "not valid UTF-8"),
+        ] {
+            let f = install_recorded_guard(0o755);
+            let path = f.root.join(".git/hooks").join(stage);
+            fs::write(&path, contents).unwrap();
+            let before = write_snapshot(&f.root);
+            let refused = run_in(&f, &f.root, &SETUP_GUARD);
+            assert_eq!(refused["exit"], 1, "{stage} {damage}: {refused}");
+            let diagnostic = &refused["diagnostics"][0];
+            assert_eq!(
+                diagnostic["code"], "evidence_rejected",
+                "{stage} {damage}: {refused}"
+            );
+            let owner = doctor_guard(&f, &f.root);
+            assert_eq!(
+                diagnostic["message"], owner["diagnostic"]["message"],
+                "{stage} {damage}: {refused}"
+            );
+            assert_eq!(
+                diagnostic["remedy"], owner["diagnostic"]["remedy"],
+                "{stage} {damage}: {refused}"
+            );
+            let message = diagnostic["message"].as_str().unwrap();
+            assert!(
+                message.contains(expected) && message.contains(path.to_str().unwrap()),
+                "{stage} {damage}: {refused}"
+            );
+            assert_eq!(
+                write_snapshot(&f.root),
+                before,
+                "{stage} {damage}: setup wrote"
+            );
+        }
+    }
+}
+
 /// A borrower whose other shared hook no longer matches the owner's record still
 /// reports `ownership_conflict`, even when the first hook is not runnable.
 #[cfg(unix)]
