@@ -6,6 +6,8 @@ and [release procedure](runtime/distribution/README.md).
 
 # Unreleased
 
+- Make the native `source-tests` CI phase report where it is stuck. Each Rust test executable now runs inside a 23-minute phase budget (below the CI step limit) with its output written straight to its log; a suite that exceeds the budget fails with its name, elapsed time and output tail, and later suites are not run. The console shows one line when each suite starts and ends, and a per-suite timing summary, slowest first. Test content, exit codes on success, retained logs and phase receipts are unchanged. (#1049)
+
 # 2.27.2
 
 - Make `doctor` in a linked worktree that borrows another worktree's Git guard also validate the shebang of the shared hooks. The borrowing worktree has no receipt of its own, so after the owning sibling worktree's record proved the hook it checked only the owner's execute bit; a shared hook whose first line is not a supported shell shebang (a missing shebang, `python3`, `node`, or one of the shebang forms the guard cannot wrap) was reported as healthy there while the owner worktree's `doctor` rejected it. `doctor` now applies the same shebang validation as the owner worktree, before the execute-bit check and in the same order, and reports the same `unknown` guard check with the same `evidence_rejected` diagnostic and message; its remedy additionally names the owner worktree, where the hook is repaired. Once the owner repairs the hook, the borrower's `doctor` returns to its previous output. The ownership proof is unchanged and still comes first (an unproved hook still reports `ownership_conflict`), `doctor` still writes nothing, and no command, flag, JSON field or diagnostic code changes. (#1036)
