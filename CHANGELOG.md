@@ -6,6 +6,8 @@ and [release procedure](runtime/distribution/README.md).
 
 # Unreleased
 
+# 2.27.1
+
 - Make `doctor` in a linked worktree that borrows another worktree's Git guard check the shared hooks for the owner's execute bit. The borrowing worktree has no receipt of its own, so `doctor` returned no guard problem even when Git skips the shared hook in that worktree (a hook with no owner execute bit, such as `0644`, `0654` or `0645`) and the guard did not run. `doctor` now resolves the owning sibling worktree's record for the hook, applies the same runnable check as in the owner worktree, and reports the same `unknown` guard check with the same `evidence_rejected` diagnostic; its remedy additionally names the owner worktree, where `specgit setup --hook-purpose guard` repairs the hook (or `chmod u+x` / `specgit guard --install` for a guard installed with `guard --install`). Once the owner repairs the hook, the borrower's `doctor` returns to its previous output. `doctor` still writes nothing, and no ownership proof is relaxed. Owner, shared custody and rollback behavior, commands, flags, JSON fields and diagnostic codes are unchanged. (#1028)
 - **Compatibility changes.**
   - `doctor` in a borrowing linked worktree can newly report an `unknown` guard check with an `error` diagnostic when the shared hook lacks the owner's execute bit. The same hook already produced this report in the owner worktree. Output is unchanged while the hooks are runnable and in worktrees that borrow no guard.
