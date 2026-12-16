@@ -1399,8 +1399,8 @@ transaction. Before writing it proves, against the re-anchored records, that:
   the independent and the setup guard receipt do not both exist;
 - every recorded Git guard hook, moved into this root, is the hook Git now
   runs (the effective hooks path) and passes the one hook evidence check that
-  `doctor` and `setup` apply, in a fixed order: the hook file exists, then a
-  supported shell shebang (restore `#!/bin/sh`), then on Unix the owner's
+  `doctor` and `setup` apply, in a fixed order: the hook file exists and is
+  valid UTF-8, then a supported shell shebang (restore `#!/bin/sh`), then on Unix the owner's
   execute bit (`chmod u+x`; Git run by the file owner checks only the owner's
   bit and skips a hook only its group or other users may execute), then the
   recorded block exactly once. The
@@ -1783,8 +1783,8 @@ owner skips a hook that only its group or other users may execute. A recorded
 hook therefore counts as runnable only when the owner's execute bit (`0100`) is
 set: `0644`, `0654`, `0645` and `0655` are not, `0744`, `0755` and `0775` are.
 One hook evidence check, with one fixed order, serves `setup --claim-root`,
-`setup` (when it borrows a guard) and `doctor`: a missing hook file, then the
-shebang validation above, then the owner's execute bit, then the recorded block
+`setup` (when it borrows a guard) and `doctor`: a missing hook file, then
+invalid UTF-8, then the shebang validation above, then the owner's execute bit, then the recorded block
 exactly once. Every failure is an `evidence_rejected` diagnostic (operation
 `git_guard`, exit 1) whose message names the stage and the hook path and whose
 remedy names the worktree that owns the guard and the hook path, so the same

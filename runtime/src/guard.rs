@@ -1829,9 +1829,9 @@ impl HookSite<'_> {
 /// The one evidence check for a guard hook that Git runs for its owner, shared
 /// by `setup --claim-root`, `setup` (borrowing a guard) and `doctor` (in the
 /// owner worktree and in a worktree that borrows the guard). The order is
-/// fixed: the first line must be a shell shebang the guard can wrap, then the
-/// owner's execute bit must be set, then the recorded block must be present
-/// exactly once. Reading only; no check is relaxed for any caller.
+/// fixed: the hook file must exist and be valid UTF-8, then the first line must
+/// be a shell shebang the guard can wrap, then the owner's execute bit must be
+/// set, then the recorded block must be present exactly once. Reading only; no check is relaxed for any caller.
 fn hook_evidence(site: HookSite<'_>, snapshot: &Snapshot, block: &str) -> Result<(), Diagnostic> {
     let Some(bytes) = snapshot.bytes.as_deref() else {
         return Err(site.missing());
@@ -1945,7 +1945,7 @@ pub(crate) fn rebased_receipts(
         for ((stage, hook), moved) in receipt.hooks.iter_mut().zip(anchored) {
             let current_hook = Snapshot::read(&moved)?;
             // The same evidence check `doctor` and `setup` apply, in the same
-            // order (shebang, owner's execute bit, recorded block); the checkout
+            // order (file, UTF-8, shebang, owner's execute bit, recorded block); the checkout
             // being claimed is the worktree that owns the guard.
             hook_evidence(
                 HookSite {
