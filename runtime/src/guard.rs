@@ -960,7 +960,9 @@ fn permission_bits(permission: &std::fs::Permissions) -> bool {
     permission.readonly()
 }
 
-/// The sibling worktree whose guard receipt records this shared hook file.
+/// The worktree whose guard receipt proves this shared hook file, chosen as
+/// `owner_record_in` describes (the current worktree's own receipts compete on
+/// the same path order as its siblings').
 async fn owner(process: &Process, root: &Path, hook: &Path) -> Result<Option<PathBuf>, Diagnostic> {
     Ok(owner_record(process, root, hook, true)
         .await?

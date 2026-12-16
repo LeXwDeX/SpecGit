@@ -1824,7 +1824,7 @@ fn setup_in_a_borrowing_worktree_reports_a_damaged_shared_hook_as_doctor_does() 
                 "{stage} {damage}: {check}"
             );
             let refused = run_in(&f, &sibling, &SETUP_GUARD);
-            assert_ne!(refused["exit"], 0, "{stage} {damage}: {refused}");
+            assert_eq!(refused["exit"], 1, "{stage} {damage}: {refused}");
             let diagnostic = &refused["diagnostics"][0];
             assert_eq!(
                 diagnostic["code"], "evidence_rejected",
@@ -1874,7 +1874,7 @@ fn setup_refresh_reports_a_damaged_recorded_hook_as_doctor_does() {
             fs::write(&path, contents).unwrap();
             let before = write_snapshot(&f.root);
             let refused = run_in(&f, &f.root, &SETUP_GUARD);
-            assert_ne!(refused["exit"], 0, "{stage} {damage}: {refused}");
+            assert_eq!(refused["exit"], 1, "{stage} {damage}: {refused}");
             let diagnostic = &refused["diagnostics"][0];
             assert_eq!(
                 diagnostic["code"], "evidence_rejected",
