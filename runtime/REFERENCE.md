@@ -1446,9 +1446,10 @@ records a `git_dir`, and whose `entries` is a list of `{path, sha256, base64, re
 definition, so the two cannot disagree about this format or its size: a `migrate`
 preview or apply whose backup would be larger than 48 MiB (32 MiB of retired
 assets are about 42.7 MiB once base64 encoded, plus every entry's path) fails
-with `input_limit` before any lock, backup or retirement is written, and a
-backup that `migrate` wrote is therefore never refused by the claim for its
-size. The preview lists each kept backup
+with `input_limit` before any lock, backup or retirement is written (its
+evidence still lists the inventory), and a backup that `migrate` wrote is
+therefore never refused by the claim for its own size; the total limit on all
+kept backups below still applies. The preview lists each kept backup
 in `retained_migration_backups` (`path`, `sha256` and a note that it still
 records the previous root and serves manual recovery only), so a backup added
 or changed after the preview changes `preview_sha256`; a backup changed after

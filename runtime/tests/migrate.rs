@@ -1484,6 +1484,17 @@ fn a_backup_above_the_size_the_claim_reads_is_refused_before_anything_is_written
     assert_eq!(refused_preview["ok"], false, "{refused_preview}");
     assert_eq!(refused_preview["diagnostics"][0]["code"], "input_limit");
     assert_eq!(refused_preview["diagnostics"][0]["operation"], "migration");
+    assert_eq!(refused_preview["exit"], 2, "{refused_preview}");
+    assert_eq!(
+        refused_preview["evidence"]["written"], false,
+        "{refused_preview}"
+    );
+    assert!(
+        refused_preview["evidence"]["inventory"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()),
+        "the refusal still lists the inventory: {refused_preview}"
+    );
 
     // Applying the reviewed digest is refused with no lock, backup, transaction
     // or retirement.
