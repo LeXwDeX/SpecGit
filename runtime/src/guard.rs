@@ -798,6 +798,10 @@ pub async fn health_plan(
         // instead of "no guard ownership".
         reject_foreign_custody(process, &root, "git_guard_health").await?;
         let hook_root = config::worktree::hooks(process, &root).await?;
+        // Prove the owner of every marked hook first: without the owner's record a
+        // borrowing worktree cannot identify the guard, so `ownership_conflict` on
+        // either hook takes precedence over a runnability finding on the other.
+        let mut borrowed = Vec::new();
         for stage in ["pre-commit", "pre-push"] {
             let path = hook_root.join(stage);
             let snapshot = Snapshot::read(&path)?;
@@ -817,19 +821,22 @@ pub async fn health_plan(
                         "Preserve the hook and recover its ownership receipt or inspect the owning sibling worktree before making changes.",
                     ));
                 };
-                // A borrowed guard runs through the shared hook: Git skips it
-                // here exactly when it skips it in the owner's worktree.
-                if !runnable_hook(&snapshot) {
-                    let mut skipped = hook_not_runnable(stage, &path, &snapshot);
-                    if owner_root != root {
-                        skipped.remedy = format!(
-                            "This worktree borrows the guard that {} owns; run the repair there. {}",
-                            owner_root.display(),
-                            skipped.remedy
-                        );
-                    }
-                    return Err(skipped);
+                borrowed.push((stage, path, snapshot, owner_root));
+            }
+        }
+        // A borrowed guard runs through the shared hook: Git skips it here
+        // exactly when it skips it in the owner's worktree.
+        for (stage, path, snapshot, owner_root) in borrowed {
+            if !runnable_hook(&snapshot) {
+                let mut skipped = hook_not_runnable(stage, &path, &snapshot);
+                if owner_root != root {
+                    skipped.remedy = format!(
+                        "This worktree borrows the guard that {} owns; run the repair there. {}",
+                        owner_root.display(),
+                        skipped.remedy
+                    );
                 }
+                return Err(skipped);
             }
         }
         return Ok(None);
