@@ -1370,6 +1370,7 @@ fn migration_creates_missing_guidance_with_the_umask_mode() {
         expected
     );
 }
+
 fn copy_tree(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {
@@ -1382,6 +1383,7 @@ fn copy_tree(from: &Path, to: &Path) {
         }
     }
 }
+
 /// Contract between the writer and the reader of the migration backup (issue
 /// 1012): the backup is the real one `migrate --apply` writes, not one built
 /// from the format, and the project is then copied to another directory and

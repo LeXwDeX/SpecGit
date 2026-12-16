@@ -24,6 +24,9 @@ pub mod backup {
     /// The directory inside the SpecGit state directory that holds backups.
     pub const DIRECTORY: &str = "migration";
     /// The format version a backup records; a layout change must change it.
+    /// `decode` recognizes only this version, so a change must also keep
+    /// decoding backups of the earlier versions already on disk, or a root claim
+    /// will refuse them.
     pub const VERSION: u8 = 2;
     /// A backup file is `<preview_sha256>` followed by this extension.
     const EXTENSION: &str = ".json";
