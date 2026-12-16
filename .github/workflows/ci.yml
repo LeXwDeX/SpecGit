@@ -98,7 +98,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.build == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # Sum of the steps' typical durations stays well below this; the limit only
+    # needs to cover a slow macOS runner (about 32 minutes in a full run).
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       # PR events receive only the Linux entry; main pushes receive Linux and macOS.
@@ -134,8 +136,10 @@ jobs:
       - name: Compile native test executables
         timeout-minutes: 15
         run: node scripts/native-resume.mjs --phase compile-tests --target '${{ matrix.target }}'
+      # macOS runs of this step took 11.5-13.5 minutes in recent main pushes and
+      # one hit the former 15-minute limit; keep at least 1.5x the slowest success.
       - name: Rust public interface and real subprocess regressions
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: node scripts/native-resume.mjs --phase source-tests --target '${{ matrix.target }}'
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         if: runner.os != 'macOS'
