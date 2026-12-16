@@ -11,6 +11,7 @@ and [release procedure](runtime/distribution/README.md).
   - `doctor` in a borrowing linked worktree can newly report an `unknown` guard check with an `evidence_rejected` diagnostic when the shared hook's shebang is not supported. The same hook already produced this report in the owner worktree. Output is unchanged while the shared hook's shebang is supported and runnable, and in worktrees that borrow no guard.
   - Because the guard check is then `unknown`, `doctor` in that borrowing worktree now exits non-zero (`1`, was `0`), and `doctor --fix` there applies no repair (including its own setup and guidance assets) until the owner repairs the hook, as already happens in the owner worktree.
   - `setup --hook-purpose guard` in a linked worktree now judges the shebang of the guard it would borrow with the same validation, so it refuses (with the existing `evidence_rejected` "changed or incomplete" diagnostic) a shared hook whose first line only resembled a supported shell, such as `#!/bin/dash`, `#!/usr/bin/fish` or `#!/bin/sh -- x`, which it used to borrow although `doctor` there would then reject it.
+- Document the recovery for `setup --claim-root` when a `watch`, a refreshing `inbox` or an `inbox --ack` is still writing a kept subscription state of the recorded root (`concurrent_edit`: stop it and preview again) and when a killed `watch` or `inbox` left a temporary state file naming that root (`ownership_conflict`: delete the named file by hand and preview again). No behavior changes. (#1040)
 
 # 2.27.1
 

@@ -1466,6 +1466,26 @@ names the recorded root, such as a damaged or edited state, another file
 beside it, a misnamed or nested one, or a symbolic link, is unrecognized state
 and refuses the claim with `ownership_conflict` and no write.
 
+A kept state changes only while a `watch`, a refreshing `inbox` or an
+`inbox --ack` for its subscription runs at the recorded path and reaches the
+Git directory being claimed, such as the same checkout under another mount
+path; a `watch` in a separate copy of the repository never affects the claim.
+The claim does not relax a check for such a writer:
+
+- A write after the preview fails the apply with `concurrent_edit`. A write in
+  progress while the claim scans can instead refuse it with
+  `ownership_conflict`, naming the writer's temporary file or reporting that
+  the state directory cannot be inspected or a state file cannot be read. Stop
+  those writers, run `--claim-root --dry-run` again and apply the new
+  `preview_sha256`.
+- The writers save the state through a temporary file beside `state.json` and
+  then rename it. One stopped between the two steps by `SIGKILL`, a crash or a
+  power loss leaves that file (Ctrl-C, `SIGTERM` and `SIGHUP` let the write
+  finish). If it names the recorded root, the claim refuses with
+  `ownership_conflict` naming its path, and the next dry-run still does. With
+  none of those writers running, delete only that file by hand and preview
+  again. The claim never deletes it and a rollback does not restore it.
+
 Any difference is `ownership_conflict` and nothing is written. The inspected
 Skills, guidance files, `AGENTS.override.md`, host settings and Git hooks (content and permissions)
 stay read dependencies of the transaction: an edit after planning and before
