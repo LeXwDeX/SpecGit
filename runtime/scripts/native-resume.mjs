@@ -11,9 +11,13 @@ import { expectedSuites } from './profile-inventory.mjs';
 import { PhaseCache, digest, fileDigest, readCompiledTests } from './native-cache.mjs';
 import { installNative } from '../distribution/install-native.mjs';
 import { runDistributionTests } from './distribution-tests.mjs';
+import { runSuites } from './suite-runner.mjs';
 
 const runtime = fileURLToPath(new URL('../', import.meta.url));
 const repo = path.dirname(runtime);
+// The CI step for source-tests is capped at 25 minutes; stopping two minutes
+// earlier lets the failure name the stuck suite before the runner kills the job.
+const sourceTestsBudgetMs = 23 * 60 * 1000;
 function command(executable, args, { log, env = process.env, capture = false } = {}) {
   const result = spawnSync(executable, args, { cwd: runtime, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
     stdio: capture || log ? 'pipe' : 'inherit' });
@@ -90,21 +94,16 @@ export async function main(args) {
         const manifest = readCompiledTests(compiled.value.manifest, source);
         const env = { ...process.env };
         delete env.SPECGIT_TEST_BINARY;
-        const failures = [];
-        for (const [index, artifact] of manifest.artifacts.entries()) {
+        const suites = manifest.artifacts.map((artifact, index) => {
           // Windows process startup and teardown are slower; keep libtest from
           // running every fixture-heavy binary at full CPU parallelism. The hook
           // suite starts one native CLI per case, so give it a single worker.
           const sourcePath = path.relative(runtime, artifact.target.src_path).split(path.sep).join('/');
           const threads = libtestThreads(process.platform, sourcePath);
-          const suiteEnv = threads ? { ...env, RUST_TEST_THREADS: threads } : env;
-          const log = path.join(directory, `${index}.log`);
-          try { command(artifact.executable, ['--color', 'never'], { env: suiteEnv, log }); }
-          catch (error) {
-            const output = readFileSync(log, 'utf8');
-            failures.push(`${artifact.target.src_path}: ${error.message}\n${output.slice(-64 * 1024)}`);
-          }
-        }
+          return { name: sourcePath, executable: artifact.executable, args: ['--color', 'never'],
+            env: threads ? { ...env, RUST_TEST_THREADS: threads } : env, log: path.join(directory, `${index}.log`) };
+        });
+        const { failures } = await runSuites(suites, { cwd: runtime, budgetMs: sourceTestsBudgetMs });
         assert.equal(failures.length, 0, failures.join('\n'));
         return { value: { directory }, files: [directory] };
       });
