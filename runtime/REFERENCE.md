@@ -1446,7 +1446,25 @@ in `retained_migration_backups` (`path`, `sha256` and a note that it still
 records the previous root and serves manual recovery only), so a backup added
 or changed after the preview changes `preview_sha256`; a backup changed after
 planning fails the claim with `concurrent_edit` like the other read
-dependencies. A migration file that names the recorded root but is damaged,
+dependencies. The claim holds a kept backup only by its length, permissions and
+SHA-256, never its bytes, so a backup of tens of MiB costs no memory while the
+claim holds its lock. Under the lock it reads each backup in full three times:
+once to re-plan the claim, once before the first write and once after the last (a change found after the writes rolls the claim
+back and fails it with `concurrent_edit`); before each write in between it
+compares only the length, timestamps and file identity, and judges any
+difference by streaming the content, so the data read under the lock does not
+grow with the number of records the claim rewrites. An edit, a replacement with
+other bytes, a permission change or a deletion at any point still fails the
+claim with `concurrent_edit`; a file rewritten with the same bytes and
+permissions is not a change. The kept backups may total at most 128 MiB (the
+single-file limit stays 48 MiB): each is streamed and hashed several times
+under the project lock, and 128 MiB is the read allowance of one asset
+snapshot, so it holds several ordinary backups and at most two full-size ones.
+Above that the claim, preview included, is refused with `ownership_conflict`
+(exit 3) and nothing is written; the message states the number and total bytes
+of the backups and the limit, and the remedy says to save a copy of the older
+backups elsewhere, move them out of `migration/` until at most 128 MiB
+remain, and preview again. A migration file that names the recorded root but is damaged,
 misnamed, outside `migration/` or recorded for another root is unrecognized
 state and refuses the claim.
 

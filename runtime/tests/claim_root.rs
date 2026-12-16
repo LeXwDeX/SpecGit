@@ -2201,3 +2201,215 @@ fn claim_doctor_and_setup_reject_the_same_hook_evidence_identically() {
         }
     }
 }
+
+/// A backup of about `mebibytes` MiB in the migrate format: the one recorded
+/// entry carries a large payload, as a retired v1 project with big assets does.
+fn write_large_migration_backup(pair: &Pair, seed: &str, mebibytes: usize) -> PathBuf {
+    write_migration_backup(pair, &backup_name(seed), |backup| {
+        backup["entries"][0]["base64"] = json!("A".repeat(mebibytes * 1_048_576));
+    })
+}
+
+/// Start a claim that pauses inside its lock before the write `point`, run
+/// `mutate` while it is paused, release it, and return its report together with
+/// every file in the checkout as it was before the claim started.
+fn claim_edited_while_paused(
+    pair: &Pair,
+    sha: &str,
+    point: &str,
+    mutate: impl FnOnce(),
+) -> (Value, BTreeMap<PathBuf, Vec<u8>>) {
+    let before = without_transactions(tree(&pair.copy));
+    let pause = tempfile::tempdir().unwrap();
+    let mut child = pair
+        .fixture_command(&pair.copy, &["setup", "--claim-root", "--expect", sha])
+        .env("SPECGIT_FIXTURE_ASSET_PAUSE", point)
+        .env("SPECGIT_FIXTURE_ASSET_PAUSE_DIR", pause.path())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !pause.path().join("ready").exists() {
+        if std::time::Instant::now() >= deadline {
+            // Do not leave a paused claim holding the project lock behind.
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the claim never paused at {point}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    mutate();
+    fs::write(pause.path().join("go"), b"go").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success(), "{point}: {output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    (report, before)
+}
+
+/// Everything but `skip`, so a failed claim can be compared with the checkout
+/// as found while the test's own edit of one file is judged separately.
+fn without_file(
+    mut files: BTreeMap<PathBuf, Vec<u8>>,
+    root: &Path,
+    skip: &Path,
+) -> BTreeMap<PathBuf, Vec<u8>> {
+    files.remove(skip.strip_prefix(root).unwrap());
+    files
+}
+
+#[test]
+fn a_backup_edited_replaced_or_deleted_during_the_claim_fails_it_at_any_write() {
+    type Mutate = fn(&Path);
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut cases: Vec<(&str, Mutate)> = vec![
+        ("appended", |path| {
+            let mut bytes = fs::read(path).unwrap();
+            bytes.push(b'\n');
+            fs::write(path, bytes).unwrap();
+        }),
+        ("edited in place at the same length", |path| {
+            let mut bytes = fs::read(path).unwrap();
+            let at = bytes.len() / 2;
+            bytes[at] = if bytes[at] == b'B' { b'C' } else { b'B' };
+            fs::write(path, bytes).unwrap();
+        }),
+        ("replaced by another file of the same length", |path| {
+            let mut bytes = fs::read(path).unwrap();
+            let at = bytes.len() / 2;
+            bytes[at] = if bytes[at] == b'B' { b'C' } else { b'B' };
+            let sibling = path.with_extension("swap");
+            fs::write(&sibling, bytes).unwrap();
+            fs::rename(&sibling, path).unwrap();
+        }),
+        ("deleted", |path| fs::remove_file(path).unwrap()),
+    ];
+    #[cfg(unix)]
+    cases.push(("made read-only", |path| {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o400)).unwrap();
+    }));
+    // Write 0 is the first record; write 1 is after a record was rewritten, so
+    // the check there must roll that write back.
+    for point in ["before-write:0", "before-write:1"] {
+        for (name, mutate) in &cases {
+            let pair = Pair::new();
+            let backup = write_migration_backup(&pair, &backup_name("first"), |backup| {
+                backup["entries"][0]["base64"] = json!("A".repeat(4096));
+            });
+            let sha = pair.preview();
+            let (report, before) =
+                claim_edited_while_paused(&pair, &sha, point, || mutate(&backup));
+            let case = format!("{name} at {point}");
+            assert_eq!(report["ok"], false, "{case}: {report}");
+            assert_eq!(first_code(&report), "concurrent_edit", "{case}: {report}");
+            let after = without_transactions(tree(&pair.copy));
+            assert_eq!(
+                without_file(before, &pair.copy, &backup),
+                without_file(after, &pair.copy, &backup),
+                "{case}: a failed claim must leave every record as found"
+            );
+            let receipt = fs::read_to_string(
+                pair.copy
+                    .join(".git/specgit-v2/agent-assets/ownership.json"),
+            )
+            .unwrap();
+            assert!(
+                receipt
+                    .contains(&serde_json::to_string(&*pair.original.to_string_lossy()).unwrap()),
+                "{case}: the receipt must still record the original root"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_claim_streams_each_large_backup_a_fixed_number_of_times_however_many_records_it_writes() {
+    let pair = Pair::new();
+    let backups = [
+        write_large_migration_backup(&pair, "first", 40),
+        write_large_migration_backup(&pair, "second", 40),
+    ];
+    let sha = pair.preview();
+    let events = pair.copy.parent().unwrap().join("content-passes.log");
+    let output = pair
+        .fixture_command(&pair.copy, &["setup", "--claim-root", "--expect", &sha])
+        .env("SPECGIT_FIXTURE_ASSET_EVENTS", &events)
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], true, "{report}");
+    let writes = report["evidence"]["transaction"]["changes"]
+        .as_u64()
+        .unwrap();
+    assert!(
+        writes >= 3,
+        "the claim must rewrite several records: {report}"
+    );
+    let log = fs::read_to_string(&events).unwrap_or_default();
+    for backup in &backups {
+        let passes = log
+            .lines()
+            .filter(|line| *line == format!("content-pass:{}", backup.display()))
+            .count();
+        // Fingerprint passes only: before the first write and after the last;
+        // a pass before every write would be `writes + 1`. The re-plan's
+        // snapshot read, the third full read the reference counts, records no
+        // event.
+        assert_eq!(
+            passes,
+            2,
+            "{} with {writes} writes: {log}",
+            backup.display()
+        );
+    }
+    let doctor = pair.copy_run(&["doctor", "--offline"]);
+    assert_eq!(doctor["ok"], true, "{doctor}");
+}
+
+#[test]
+fn backups_beyond_the_total_limit_refuse_the_claim_with_a_reason_and_no_write() {
+    let pair = Pair::new();
+    write_large_migration_backup(&pair, "first", 44);
+    write_large_migration_backup(&pair, "second", 44);
+    let sha = pair.preview();
+    // Two backups are 88 MiB and fit; a third makes 132 MiB, above the 128 MiB limit.
+    let third = write_large_migration_backup(&pair, "third", 44);
+    let before = tree(&pair.copy);
+
+    let preview = pair.copy_run(&["setup", "--claim-root", "--dry-run"]);
+    assert_eq!(preview["ok"], false, "{preview}");
+    assert_eq!(first_code(&preview), "ownership_conflict", "{preview}");
+    let diagnostic = &preview["diagnostics"][0];
+    let message = diagnostic["message"].as_str().unwrap();
+    assert!(
+        message.contains("3 migration backups") && message.contains("134217728"),
+        "{message}"
+    );
+    let remedy = diagnostic["remedy"].as_str().unwrap();
+    assert!(
+        remedy.contains("Nothing was changed") && remedy.contains("128 MiB"),
+        "{remedy}"
+    );
+    assert_eq!(before, tree(&pair.copy), "a refused preview writes nothing");
+
+    // Applying the earlier preview is refused the same way, with no write.
+    let applied = pair.copy_run(&["setup", "--claim-root", "--expect", &sha]);
+    assert_eq!(applied["ok"], false, "{applied}");
+    assert_eq!(first_code(&applied), "ownership_conflict", "{applied}");
+    assert_eq!(before, tree(&pair.copy), "a refused claim writes nothing");
+
+    // Moving one backup away brings the total back under the limit.
+    let moved = pair.copy.parent().unwrap().join("moved-backup.json");
+    fs::rename(&third, &moved).unwrap();
+    let fresh = pair.preview();
+    let claimed = pair.copy_run(&["setup", "--claim-root", "--expect", &fresh]);
+    assert_eq!(claimed["ok"], true, "{claimed}");
+    assert_eq!(
+        claimed["evidence"]["retained_migration_backups"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}

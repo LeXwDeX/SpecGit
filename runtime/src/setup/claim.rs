@@ -6,6 +6,7 @@
 //! one native transaction, after proving the rest of the receipt against the
 //! current disk. Reading, previewing and writing stay separate.
 use super::*;
+use crate::assets::Recheck;
 use crate::project_receipt::{ProjectReceipt, decode};
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -24,6 +25,12 @@ pub struct ClaimOptions {
 const SCAN_FILE_LIMIT: u64 = 1_048_576;
 /// A migration backup holds up to 32 MiB of retired v1 assets, base64 encoded.
 const BACKUP_FILE_LIMIT: u64 = 48 * 1_048_576;
+/// The claim keeps at most this many bytes of migration backups in all. Each
+/// kept backup is streamed and hashed several times while the project lock is
+/// held, so the total bounds that work. It equals the 128 MiB read allowance of
+/// one asset snapshot: several ordinary backups fit, and a state directory that
+/// holds more than two full-size ones must be trimmed before it is claimed.
+const BACKUP_TOTAL_LIMIT: u64 = 128 * 1_048_576;
 const SCAN_ENTRY_LIMIT: usize = 5_000;
 const SCAN_DEPTH_LIMIT: usize = 8;
 
@@ -32,6 +39,9 @@ pub(super) struct Plan {
     /// Assets the claim inspected to authorize itself and does not rewrite; each
     /// is rechecked against its inspected snapshot before every write.
     pub(super) dependencies: Vec<Change>,
+    /// Large kept files, such as migration backups, bound by length, permissions
+    /// and SHA-256 instead of bytes, so the plan never holds their content.
+    pub(super) fingerprints: Vec<(PathBuf, assets::Fingerprint)>,
     pub(super) evidence: Value,
     pub(super) store_path: PathBuf,
     pub(super) state_root: PathBuf,
@@ -173,10 +183,13 @@ fn ends_path(next: Option<u8>) -> bool {
     })
 }
 
-/// Files kept byte for byte, each with the snapshot that was inspected.
+/// Files kept byte for byte: each backup with the fingerprint of the bytes that
+/// were inspected, each subscription state with its inspected snapshot.
 #[derive(Default)]
 struct Retained {
-    backups: Vec<(PathBuf, Snapshot)>,
+    /// Fingerprints only: a backup holds tens of MiB, and its bytes are dropped
+    /// as soon as it has been recognized.
+    backups: Vec<(PathBuf, assets::Fingerprint)>,
     subscriptions: Vec<(PathBuf, Snapshot)>,
 }
 
@@ -279,6 +292,13 @@ fn scan_for_recorded_root(
                 if snapshot.bytes.is_none() {
                     return Err(refuse("A SpecGit state file cannot be read."));
                 }
+                // A snapshot read allows far more than a kept file's limit, so a
+                // file that grew after its metadata was read is refused here.
+                if snapshot.bytes.as_ref().map_or(0, Vec::len) as u64 > limit {
+                    return Err(refuse(
+                        "A SpecGit state file is larger than the claim can verify.",
+                    ));
+                }
                 Some(snapshot)
             } else {
                 None
@@ -310,7 +330,11 @@ fn scan_for_recorded_root(
             let recognized_subscription = subscription
                 .is_some_and(|key| is_subscription_state(bytes, key, recorded, current));
             match snapshot {
-                Some(snapshot) if recognized_backup => retained.backups.push((path, snapshot)),
+                Some(snapshot) if recognized_backup => {
+                    let fingerprint = assets::Fingerprint::of(&snapshot)
+                        .map_err(|_| refuse("A SpecGit state file cannot be read."))?;
+                    retained.backups.push((path, fingerprint));
+                }
                 Some(snapshot) if recognized_subscription => {
                     retained.subscriptions.push((path, snapshot))
                 }
@@ -322,6 +346,18 @@ fn scan_for_recorded_root(
                 }
             }
         }
+    }
+    let kept: u64 = retained.backups.iter().map(|(_, f)| f.size()).sum();
+    if kept > BACKUP_TOTAL_LIMIT {
+        return Err(Diagnostic::new(
+            Code::OwnershipConflict,
+            "setup",
+            &format!(
+                "The claim would keep {} migration backups of {kept} bytes in all, more than the {BACKUP_TOTAL_LIMIT} bytes it verifies while holding the project lock.",
+                retained.backups.len()
+            ),
+            "Nothing was changed. Save a copy of the older migration backups elsewhere, move them out of the migration directory in the SpecGit state directory until at most 128 MiB remain, and preview the claim again.",
+        ));
     }
     retained.backups.sort_by(|a, b| a.0.cmp(&b.0));
     retained.subscriptions.sort_by(|a, b| a.0.cmp(&b.0));
@@ -521,36 +557,36 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
     } = scan_for_recorded_root(&state_root, &recorded, root, &handled)?;
     // A retained file is evidence of a precondition, not a record to rewrite:
     // its exact bytes join the preview digest and the pre-write recheck.
-    let list = |files: &[(PathBuf, Snapshot)], note: &str| -> Vec<Value> {
+    let list = |files: Vec<(&PathBuf, String)>, note: &str| -> Vec<Value> {
         files
-            .iter()
-            .map(
-                |(path, snapshot)| json!({"path": path, "sha256": snapshot.digest(), "note": note}),
-            )
+            .into_iter()
+            .map(|(path, sha256)| json!({"path": path, "sha256": sha256, "note": note}))
             .collect()
     };
     let retained = list(
-        &backups,
+        backups
+            .iter()
+            .map(|(path, fingerprint)| (path, fingerprint.sha256().to_owned()))
+            .collect(),
         "Kept byte for byte. It still records the previous root and serves manual recovery only; it is not ownership proof and authorizes no write.",
     );
     let retained_subscriptions = list(
-        &subscriptions,
+        subscriptions
+            .iter()
+            .map(|(path, snapshot)| (path, snapshot.digest().unwrap_or_default()))
+            .collect(),
         "Kept byte for byte. It is a watch subscription state that still names the previous root; it is not ownership proof and authorizes no write. The claim neither rewrites nor deletes it.",
     );
-    // Each inspected snapshot moves into its dependency as `before`; `after`
-    // repeats its bytes, as every unchanged read dependency does, so a backup
-    // of tens of MiB is held twice while the plan lives.
-    dependencies.extend(
-        backups
-            .into_iter()
-            .chain(subscriptions)
-            .map(|(path, snapshot)| Change {
-                path,
-                after: snapshot.bytes.clone(),
-                permissions: snapshot.permissions.clone(),
-                before: snapshot,
-            }),
-    );
+    // A subscription state is small, so its inspected snapshot moves into its
+    // dependency as `before`, with `after` repeating its bytes as every
+    // unchanged read dependency does. A backup holds up to 48 MiB: it stays a
+    // fingerprint and is streamed when it is rechecked.
+    dependencies.extend(subscriptions.into_iter().map(|(path, snapshot)| Change {
+        path,
+        after: snapshot.bytes.clone(),
+        permissions: snapshot.permissions.clone(),
+        before: snapshot,
+    }));
 
     let evidence = json!({
         "scope": "project",
@@ -567,6 +603,7 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
     Ok(Plan {
         changes,
         dependencies,
+        fingerprints: backups,
         evidence,
         store_path,
         state_root,
@@ -700,6 +737,25 @@ pub(super) async fn standalone_checkout(
     Ok((root, git_dir))
 }
 
+/// A read dependency on a large kept file: it must still hold the inspected
+/// bytes and permissions, or the write fails as a concurrent edit.
+fn verify_fingerprints(
+    fingerprints: &mut [(PathBuf, assets::Fingerprint)],
+    recheck: Recheck,
+) -> Result<(), Diagnostic> {
+    for (path, fingerprint) in fingerprints {
+        if !fingerprint.unchanged(path, recheck)? {
+            return Err(Diagnostic::new(
+                Code::ConcurrentEdit,
+                "setup",
+                "A Git or project file that the plan was based on changed after planning.",
+                "Preview again with the current Git configuration, ownership and project files.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Apply a previewed plan: native guard serialization precedes the asset store,
 /// as for every other write, and everything is re-planned under both locks.
 /// The re-plan must reproduce the reviewed preview; the assets that authorized
@@ -733,10 +789,23 @@ pub(super) async fn apply_locked(
         ));
     }
     let dependencies = locked.dependencies;
+    let mut fingerprints = locked.fingerprints;
     crate::setup::project::verify_dependencies(&dependencies)?;
+    verify_fingerprints(&mut fingerprints, Recheck::Content)?;
+    // A large kept file is streamed in full once before the first write and once
+    // after the last. Between writes only its length, timestamps and identity
+    // are compared against those the last content pass confirmed, so the data
+    // read under the lock does not grow with the number of records the claim
+    // rewrites; any change those fields show is judged by content, exactly as a
+    // full check would.
     let applied = store.apply_recording_checked(locked.changes, &[], |_| {
-        crate::setup::project::verify_dependencies(&dependencies)
+        crate::setup::project::verify_dependencies(&dependencies)?;
+        verify_fingerprints(&mut fingerprints, Recheck::Cheap)
     })?;
+    if let Err(finding) = verify_fingerprints(&mut fingerprints, Recheck::Content) {
+        store.rollback(&applied.transaction)?;
+        return Err(finding);
+    }
     if let Err(finding) = doctor_findings(process, root, git_dir, wording).await {
         store.rollback(&applied.transaction)?;
         return Err(finding);
