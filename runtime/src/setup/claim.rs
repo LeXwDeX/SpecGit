@@ -7,6 +7,7 @@
 //! current disk. Reading, previewing and writing stay separate.
 use super::*;
 use crate::assets::Recheck;
+use crate::migration_assets::backup;
 use crate::project_receipt::{ProjectReceipt, decode};
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -97,22 +98,17 @@ pub(super) fn require_settled(state_root: &Path, message: &str) -> Result<(), Di
     Ok(())
 }
 
-/// A complete backup `specgit migrate` saved before it retired v1 assets,
-/// `migration/<preview_sha256>.json`. It records the root it ran in, is kept for
-/// manual recovery only, and neither proves ownership nor authorizes a write.
-/// The claim keeps it byte for byte only when its name is the digest it records
+/// A complete backup `specgit migrate` saved before it retired v1 assets. Its
+/// format is defined once, in `migration_assets::backup`, which `migrate` writes
+/// with. It records the root it ran in, is kept for manual recovery only, and
+/// neither proves ownership nor authorizes a write. The claim keeps it byte for
+/// byte only when it decodes in that format, its name is the digest it records
 /// and its root is the recorded or the current root.
 fn is_migration_backup(bytes: &[u8], name_digest: &str, recorded: &Path, current: &Path) -> bool {
-    let Ok(Value::Object(backup)) = crate::input::json(bytes, BACKUP_FILE_LIMIT as usize, 8) else {
-        return false;
-    };
-    backup.get("version") == Some(&json!(2))
-        && backup.get("preview_sha256").and_then(Value::as_str) == Some(name_digest)
-        && backup
-            .get("root")
-            .and_then(Value::as_str)
-            .is_some_and(|root| Path::new(root) == recorded || Path::new(root) == current)
-        && backup.get("entries").is_some_and(Value::is_array)
+    backup::decode(bytes, BACKUP_FILE_LIMIT as usize).is_some_and(|archive| {
+        archive.preview_sha256 == name_digest
+            && (archive.root == recorded || archive.root == current)
+    })
 }
 
 /// Whether a name is a SHA-256 digest in lowercase hexadecimal.
@@ -123,10 +119,10 @@ fn is_digest(name: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// The digest a file directly inside `migration/` is named after, when its name
-/// has the shape of a migration backup.
+/// The digest a file directly inside the migration backup directory is named
+/// after, when its name has the shape of a migration backup.
 fn backup_name_digest<'a>(path: &'a Path, directory: &Path) -> Option<&'a str> {
-    let digest = path.file_name()?.to_str()?.strip_suffix(".json")?;
+    let digest = backup::name_digest(path.file_name()?.to_str()?)?;
     (path.parent() == Some(directory) && is_digest(digest)).then_some(digest)
 }
 
@@ -226,7 +222,7 @@ fn scan_for_recorded_root(
         .into_iter()
         .map(|store| store.join("transactions"))
         .collect();
-    let backups = state_root.join("migration");
+    let backups = state_root.join(backup::DIRECTORY);
     let subscriptions = state_root.join("subscriptions");
     let mut retained = Retained::default();
     let mut pending = vec![(state_root.to_owned(), 0usize)];

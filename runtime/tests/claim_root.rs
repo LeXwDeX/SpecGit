@@ -1440,8 +1440,9 @@ fn a_claim_that_leaves_doctor_failing_is_rolled_back_with_the_receipt_intact() {
 /// A backup in the exact format `specgit migrate` writes before it retires v1
 /// assets (`migration/<preview_sha256>.json` with `version`, `root`, `git_dir`,
 /// `preview_sha256` and `entries[{path, sha256, base64, readonly}]`). It is
-/// built from that format rather than by running `migrate`, which needs a v1
-/// project with forge evidence that the initialized fixture does not have.
+/// built here only to damage it in controlled ways; that the claim keeps a
+/// backup `migrate` really wrote is covered by the contract test in
+/// `tests/migrate.rs`, which runs `migrate --apply` on a v1 project.
 /// `edit` may damage the document; the returned path is the file in the copy.
 fn write_migration_backup(pair: &Pair, name: &str, edit: impl FnOnce(&mut Value)) -> PathBuf {
     use base64::{Engine, engine::general_purpose::STANDARD};

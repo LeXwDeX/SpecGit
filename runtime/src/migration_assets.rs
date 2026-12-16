@@ -11,6 +11,79 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The complete backup `specgit migrate` saves before it retires v1 assets. The
+/// writer (`migrate`) and the reader that keeps it through a root claim
+/// (`setup`) both use these definitions, so a change to the format is a change
+/// to both and cannot leave one side recognizing a layout the other no longer
+/// writes.
+pub mod backup {
+    use crate::{diagnostic::Diagnostic, input};
+    use serde::{Deserialize, Serialize};
+    use std::path::{Path, PathBuf};
+
+    /// The directory inside the SpecGit state directory that holds backups.
+    pub const DIRECTORY: &str = "migration";
+    /// The format version a backup records; a layout change must change it.
+    pub const VERSION: u8 = 2;
+    /// A backup file is `<preview_sha256>` followed by this extension.
+    const EXTENSION: &str = ".json";
+    /// The nesting depth a backup document may have, counting its scalar values:
+    /// the archive, its entries, each entry and the fields of an entry.
+    const DEPTH: usize = 4;
+
+    /// One retired asset: its path, the digest and base64 bytes of what was
+    /// read (both absent when it was absent) and its read-only flag.
+    #[derive(Debug, Deserialize, Serialize)]
+    pub struct Entry {
+        pub path: PathBuf,
+        pub sha256: Option<String>,
+        pub base64: Option<String>,
+        pub readonly: Option<bool>,
+    }
+
+    #[derive(Debug, Deserialize, Serialize)]
+    pub struct Archive {
+        pub version: u8,
+        /// The worktree `migrate` ran in.
+        pub root: PathBuf,
+        pub git_dir: PathBuf,
+        /// The reviewed preview digest the backup was written for; it also names
+        /// the file.
+        pub preview_sha256: String,
+        pub entries: Vec<Entry>,
+    }
+
+    /// The file name that holds the backup for a preview digest.
+    pub fn file_name(preview_sha256: &str) -> String {
+        format!("{preview_sha256}{EXTENSION}")
+    }
+
+    /// The path of the backup for a preview digest below a SpecGit state
+    /// directory.
+    pub fn path(state_root: &Path, preview_sha256: &str) -> PathBuf {
+        state_root.join(DIRECTORY).join(file_name(preview_sha256))
+    }
+
+    /// The preview digest a file name claims, when it has the shape of a backup
+    /// name. Whether the claimed value is a digest is the caller's check.
+    pub fn name_digest(file_name: &str) -> Option<&str> {
+        file_name.strip_suffix(EXTENSION)
+    }
+
+    pub fn encode(archive: &Archive) -> Result<Vec<u8>, Diagnostic> {
+        serde_json::to_vec(archive)
+            .map_err(|_| Diagnostic::input("Cannot encode migration backup."))
+    }
+
+    /// Decode a backup of at most `limit` bytes, or `None` when the bytes are not
+    /// a backup in the format `migrate` writes.
+    pub fn decode(bytes: &[u8], limit: usize) -> Option<Archive> {
+        let value = input::json(bytes, limit, DEPTH).ok()?;
+        let archive: Archive = serde_json::from_value(value).ok()?;
+        (archive.version == VERSION).then_some(archive)
+    }
+}
+
 #[derive(Serialize)]
 pub struct Item {
     pub path: PathBuf,
