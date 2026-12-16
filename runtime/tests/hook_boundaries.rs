@@ -1557,12 +1557,9 @@ fn doctor_in_a_borrowing_worktree_reports_a_shared_hook_git_would_skip() {
             remedy.contains(f.root.to_str().unwrap()),
             "{mode:o}: the remedy names the owner's worktree: {remedy}"
         );
-        // The owner keeps its own remedy, without a pointer to another worktree.
-        assert!(
-            !owner["diagnostic"]["remedy"]
-                .as_str()
-                .unwrap()
-                .contains("borrows"),
+        // Owner and borrower are given one remedy, naming the owner's worktree.
+        assert_eq!(
+            diagnostic["remedy"], owner["diagnostic"]["remedy"],
             "{mode:o}: {owner}"
         );
     }
@@ -1614,12 +1611,15 @@ fn doctor_in_a_borrowing_worktree_reports_a_shared_hook_with_an_unsupported_sheb
             remedy.contains(f.root.to_str().unwrap()),
             "{shebang}: the remedy names the owner's worktree: {remedy}"
         );
+        assert_eq!(
+            diagnostic["remedy"], owner["diagnostic"]["remedy"],
+            "{shebang}: {owner}"
+        );
+        let message = diagnostic["message"].as_str().unwrap();
         assert!(
-            !owner["diagnostic"]["remedy"]
-                .as_str()
-                .unwrap()
-                .contains("borrows"),
-            "{owner}"
+            message.contains(first)
+                && message.contains(f.root.join(".git/hooks").join(first).to_str().unwrap()),
+            "{shebang}: the message names the stage and the hook path: {message}"
         );
         // With the shebang back, the borrower is as healthy as before.
         fs::write(&path, &script).unwrap();
@@ -1656,6 +1656,59 @@ fn doctor_in_a_borrowing_worktree_checks_the_shebang_before_the_execute_bit() {
     );
 }
 
+/// A shared hook that lost its managed block, or the hook file itself, is what
+/// the owner's `doctor` reports: the guard no longer runs in either worktree.
+/// The borrower names the owner's worktree and the hook, writes nothing, and is
+/// healthy again once the hook is restored.
+#[cfg(unix)]
+#[test]
+fn doctor_in_a_borrowing_worktree_reports_a_shared_hook_without_its_guard_block() {
+    for removal in ["block", "file"] {
+        let (f, _parent, sibling) = owner_with_borrower(0o755);
+        let healthy = doctor_guard(&f, &sibling);
+        let path = f.root.join(".git/hooks/pre-push");
+        let script = fs::read_to_string(&path).unwrap();
+        let mode = mode_of(&f, "pre-push");
+        if removal == "block" {
+            let kept: Vec<&str> = script
+                .lines()
+                .take_while(|line| !line.contains("specgit-v2:pre-push:start"))
+                .collect();
+            fs::write(&path, format!("{}\n", kept.join("\n"))).unwrap();
+        } else {
+            fs::remove_file(&path).unwrap();
+        }
+        let before = write_snapshot(&f.root);
+        let owner = doctor_guard(&f, &f.root);
+        let borrower = doctor_guard(&f, &sibling);
+        assert_eq!(write_snapshot(&f.root), before, "{removal}: doctor wrote");
+        assert_eq!(borrower["status"], "unknown", "{removal}: {borrower}");
+        assert_eq!(
+            borrower["diagnostic"]["code"], "evidence_rejected",
+            "{removal}: {borrower}"
+        );
+        assert_eq!(
+            borrower["diagnostic"], owner["diagnostic"],
+            "{removal}: the borrower reports what the owner reports"
+        );
+        let diagnostic = &borrower["diagnostic"];
+        let message = diagnostic["message"].as_str().unwrap();
+        let remedy = diagnostic["remedy"].as_str().unwrap();
+        assert!(
+            message.contains(path.to_str().unwrap()) && message.contains("pre-push"),
+            "{removal}: {message}"
+        );
+        assert!(
+            remedy.contains(f.root.to_str().unwrap()) && remedy.contains(path.to_str().unwrap()),
+            "{removal}: the remedy names the owner's worktree and the hook: {remedy}"
+        );
+        // Restoring the hook returns the borrower to its healthy report.
+        fs::write(&path, &script).unwrap();
+        fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+        assert_eq!(doctor_guard(&f, &sibling), healthy, "{removal}");
+    }
+}
+
 /// A linked worktree's setup refuses to borrow a shared hook whose shebang
 /// `doctor` would reject, even when the interpreter's name contains `sh`.
 #[cfg(unix)]
@@ -1680,15 +1733,56 @@ fn setup_refuses_to_borrow_a_shared_hook_with_an_unsupported_shebang() {
             diagnostic["code"], "evidence_rejected",
             "{shebang}: {refused}"
         );
+        // The same finding `doctor` gives for the shared hook, not a generic refusal.
+        let owner = doctor_guard(&f, &f.root);
+        assert_eq!(
+            diagnostic["message"], owner["diagnostic"]["message"],
+            "{shebang}: {refused}"
+        );
+        assert_eq!(
+            diagnostic["remedy"], owner["diagnostic"]["remedy"],
+            "{shebang}: {refused}"
+        );
         assert!(
             diagnostic["message"]
                 .as_str()
                 .unwrap()
-                .contains("borrowed guard is changed or incomplete"),
+                .contains(f.root.join(".git/hooks/pre-commit").to_str().unwrap()),
             "{shebang}: {refused}"
         );
         assert_eq!(write_snapshot(&f.root), before, "{shebang}: setup wrote");
     }
+}
+
+/// A setup that refreshes its own guard after a recorded hook file was deleted
+/// reports the missing file as `doctor` does, not as a hook without a shebang,
+/// and writes nothing.
+#[cfg(unix)]
+#[test]
+fn setup_refresh_reports_a_deleted_recorded_hook_as_doctor_does() {
+    let f = install_recorded_guard(0o755);
+    let path = f.root.join(".git/hooks/pre-commit");
+    fs::remove_file(&path).unwrap();
+    let before = write_snapshot(&f.root);
+    let refused = run_in(&f, &f.root, &SETUP_GUARD);
+    assert_ne!(refused["exit"], 0, "{refused}");
+    let diagnostic = &refused["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "evidence_rejected", "{refused}");
+    let owner = doctor_guard(&f, &f.root);
+    assert_eq!(
+        diagnostic["message"], owner["diagnostic"]["message"],
+        "{refused}"
+    );
+    assert_eq!(
+        diagnostic["remedy"], owner["diagnostic"]["remedy"],
+        "{refused}"
+    );
+    let message = diagnostic["message"].as_str().unwrap();
+    assert!(
+        message.contains("does not exist") && message.contains(path.to_str().unwrap()),
+        "{refused}"
+    );
+    assert_eq!(write_snapshot(&f.root), before, "setup wrote");
 }
 
 /// A borrower whose other shared hook no longer matches the owner's record still
@@ -2048,8 +2142,19 @@ fn borrowing_a_guard_refuses_hooks_the_owner_cannot_execute() {
         let text = String::from_utf8_lossy(&borrowed.stdout).into_owned()
             + &String::from_utf8_lossy(&borrowed.stderr);
         assert!(!borrowed.status.success(), "{mode:o}: {text}");
+        let report: Value = serde_json::from_slice(&borrowed.stdout).unwrap();
+        assert_eq!(
+            report["diagnostics"][0]["code"], "evidence_rejected",
+            "{mode:o}: {text}"
+        );
+        let expected = if mode & 0o011 != 0 {
+            "group or other users"
+        } else {
+            "not executable by its owner"
+        };
+        assert!(text.contains(expected), "{mode:o}: {text}");
         assert!(
-            text.contains("The borrowed guard is not executable."),
+            text.contains(f.root.join(".git/hooks/pre-commit").to_str().unwrap()),
             "{mode:o}: {text}"
         );
         assert_eq!(
