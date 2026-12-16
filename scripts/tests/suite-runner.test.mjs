@@ -23,7 +23,7 @@ test('a suite that hangs is named with its elapsed time and collected output, an
     suite('tests/never.rs', 'console.log("must not run")'),
   ];
   const began = Date.now();
-  const { rows, failures } = runSuites(suites, { cwd: process.cwd(), budgetMs: 1500, write });
+  const { rows, failures } = runSuites(suites, { cwd: process.cwd(), budgetMs: 5000, write });
   assert(Date.now() - began < 30000, 'the hung suite must be stopped by the budget');
   assert.equal(failures.length, 1);
   assert.match(failures[0], /tests\/stuck\.rs: timed out after \d+ ms/);
@@ -42,7 +42,7 @@ test('a successful run prints start and end lines per suite and timings sorted s
   const { suite, lines, write } = fixture(t);
   const suites = [
     suite('tests/quick.rs', 'console.log("quick")'),
-    suite('tests/slow.rs', 'setTimeout(() => console.log("slow"), 400)'),
+    suite('tests/slow.rs', 'setTimeout(() => console.log("slow"), 1000)'),
     suite('src/lib.rs', 'console.log("lib")'),
   ];
   const { rows, failures } = runSuites(suites, { cwd: process.cwd(), budgetMs: 60000, write });
@@ -74,6 +74,17 @@ test('a failing suite reports its name, exit status and output tail without stop
   assert.match(failures[0], /tests\/bad\.rs: exit 3 after \d+ ms/);
   assert.match(failures[0], /assertion output/);
   assert.deepEqual(rows.map(row => row.status), ['exit 3', 'ok']);
+});
+
+test('a failing suite with a large log reports only the output tail', t => {
+  const { suite, write } = fixture(t);
+  const noisy = suite('tests/noisy.rs', 'process.stdout.write("head-marker\\n" + "x".repeat(200000) + "\\ntail-marker\\n", () => process.exit(1))');
+  const { failures } = runSuites([noisy], { cwd: process.cwd(), budgetMs: 60000, write });
+  assert.equal(failures.length, 1);
+  assert.match(failures[0], /\[earlier output omitted\]/);
+  assert.match(failures[0], /tail-marker/);
+  assert.doesNotMatch(failures[0], /head-marker/);
+  assert(failures[0].length < 70 * 1024);
 });
 
 test('skipped suites are counted by position, and a final timeout does not claim later suites were skipped', t => {

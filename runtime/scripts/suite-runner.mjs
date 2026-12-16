@@ -1,14 +1,23 @@
 import { spawnSync } from 'node:child_process';
-import { closeSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 
 const tailBytes = 64 * 1024;
 
+// Read only the last tailBytes of the log: a runaway suite can write far more
+// output than fits in memory or in one JavaScript string.
 function readTail(file) {
+  let fd;
   try {
-    const text = readFileSync(file, 'utf8');
-    return text.length > tailBytes ? '[earlier output omitted]\n' + text.slice(-tailBytes) : text;
+    fd = openSync(file, 'r');
+    const size = fstatSync(fd).size;
+    const length = Math.min(size, tailBytes);
+    const buffer = Buffer.alloc(length);
+    const read = readSync(fd, buffer, 0, length, size - length);
+    const text = buffer.subarray(0, read).toString('utf8');
+    return size > length ? '[earlier output omitted]\n' + text : text;
   } catch { return ''; }
+  finally { if (fd !== undefined) closeSync(fd); }
 }
 
 const ms = value => `${Math.round(value)} ms`;
