@@ -535,7 +535,7 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
     );
     let retained_subscriptions = list(
         &subscriptions,
-        "Kept byte for byte. It is a watch subscription made in the previous root; it still names that root, is not ownership proof and authorizes no write. The claim neither rewrites nor deletes it.",
+        "Kept byte for byte. It is a watch subscription state that still names the previous root; it is not ownership proof and authorizes no write. The claim neither rewrites nor deletes it.",
     );
     // Each inspected snapshot moves into its dependency as `before`; `after`
     // repeats its bytes, as every unchanged read dependency does, so a backup
