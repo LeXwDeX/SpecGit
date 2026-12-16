@@ -103,7 +103,7 @@ export async function main(args) {
           return { name: sourcePath, executable: artifact.executable, args: ['--color', 'never'],
             env: threads ? { ...env, RUST_TEST_THREADS: threads } : env, log: path.join(directory, `${index}.log`) };
         });
-        const { failures } = runSuites(suites, { cwd: runtime, budgetMs: sourceTestsBudgetMs });
+        const { failures } = await runSuites(suites, { cwd: runtime, budgetMs: sourceTestsBudgetMs });
         assert.equal(failures.length, 0, failures.join('\n'));
         return { value: { directory }, files: [directory] };
       });
