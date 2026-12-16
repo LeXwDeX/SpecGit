@@ -18,7 +18,9 @@ const output = path.resolve(values.output);
 assert(!existsSync(output), 'Select a fresh evidence directory.');
 mkdirSync(output, { recursive: true });
 const started = performance.now();
-const deadline = started + (process.platform === 'win32' ? 90 : 15) * 60 * 1000;
+// Stay below the CI profile step limit (20 minutes) so the retained profile and
+// test accounting are written before the runner cancels the step.
+const deadline = started + (process.platform === 'win32' ? 90 : 18) * 60 * 1000;
 function run(executable, args, env = process.env) {
   const start = performance.now();
   const result = spawnSync(executable, args, { encoding: 'utf8', env, timeout: Math.max(1, Math.floor(deadline - start)), maxBuffer: 32 * 1024 * 1024 });

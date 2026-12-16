@@ -159,7 +159,8 @@ jobs:
         timeout-minutes: 15
         run: node scripts/native-resume.mjs --phase install --target '${{ matrix.target }}'
       # The slowest macOS run of this step took about 11.8 minutes, so 15 minutes
-      # left less than 1.5x headroom.
+      # left less than 1.5x headroom. The test deadline in
+      # runtime/scripts/profile-tests.mjs must stay below this limit.
       - name: Repeat public journeys through the installed native executable
         timeout-minutes: 20
         run: node scripts/native-resume.mjs --phase profile --target '${{ matrix.target }}'
