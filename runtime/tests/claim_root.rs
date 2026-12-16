@@ -718,6 +718,12 @@ fn a_git_hook_without_execute_permission_blocks_the_claim_until_restored() {
                 remedy.contains(pair.copy.to_str().unwrap()) && remedy.contains(stage),
                 "the remedy names the owner worktree and the hook: {stage}: {report}"
             );
+            // The copy is where this hook is repaired, as the step below does.
+            assert!(
+                remedy.contains("that copy is the worktree named above")
+                    && remedy.contains("then preview the claim again"),
+                "{stage}: {report}"
+            );
         }
 
         fs::set_permissions(&hook, fs::Permissions::from_mode(mode)).unwrap();
@@ -1138,6 +1144,42 @@ fn a_setup_guard_receipt_with_an_edited_generation_blocks_the_claim_until_restor
     assert_eq!(claimed["ok"], true, "{claimed}");
     let doctor = pair.copy_run(&["doctor", "--offline"]);
     assert_eq!(doctor["ok"], true, "{doctor}");
+}
+
+#[test]
+fn an_invalid_guard_receipt_block_is_refused_before_any_hook_is_judged() {
+    let pair = Pair::new();
+    let sha = pair.preview();
+    let path = pair.copy.join(".git/specgit-v2/setup-guard-hooks.json");
+    let original = fs::read(&path).unwrap();
+    let mut value: Value = serde_json::from_slice(&original).unwrap();
+    value["hooks"]["pre-push"]["block"] = Value::String("not a guard block\n".into());
+    fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    // The hook judged first is damaged too; the invalid receipt still wins.
+    let hook = pair.copy.join(".git/hooks/pre-commit");
+    let aside = pair.copy.join(".git/hooks/pre-commit.aside");
+    fs::rename(&hook, &aside).unwrap();
+
+    for args in [
+        vec!["setup", "--claim-root", "--dry-run"],
+        vec!["setup", "--claim-root", "--expect", sha.as_str()],
+    ] {
+        assert_refused_unchanged(&pair, &args);
+        let report = pair.copy_run(&args);
+        assert_eq!(report["exit"], 3, "{report}");
+        assert!(
+            report["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("invalid format"),
+            "{report}"
+        );
+    }
+
+    fs::rename(&aside, &hook).unwrap();
+    fs::write(&path, &original).unwrap();
+    let claimed = pair.copy_run(&["setup", "--claim-root", "--expect", &pair.preview()]);
+    assert_eq!(claimed["ok"], true, "{claimed}");
 }
 
 #[test]

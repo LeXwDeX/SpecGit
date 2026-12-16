@@ -1406,8 +1406,12 @@ transaction. Before writing it proves, against the re-anchored records, that:
   recorded block exactly once. The
   first failing step is refused as `evidence_rejected` (exit 1), the same code,
   message and remedy `doctor` reports for that hook; the remedy names the
-  checkout and the hook path. A receipt whose recorded block has an invalid
-  format is refused as `ownership_conflict` before the hook is judged;
+  checkout and the hook path. For a hook without the owner's execute bit the
+  repair is made in the copy (the recorded mode restored, or `chmod u+x` when
+  the record has no execute bit at all, which the claim re-records as below);
+  only a record that lets just its group or other users execute the hook is
+  repaired in the original checkout before copying again. A receipt whose recorded block has an invalid
+  format is refused as `ownership_conflict` (exit 3) before any hook is judged;
 - on Unix, a setup guard hook whose transaction history records it without any
   execute bit (for example `0644`) but which now has the owner execute bit is
   accepted only when nothing else differs: the other mode bits, including the

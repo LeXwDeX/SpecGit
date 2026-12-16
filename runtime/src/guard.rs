@@ -1729,7 +1729,7 @@ struct HookSite<'a> {
 /// worktree runs this check before it proves ownership, so it covers both
 /// causes: a hook changed after it was recorded, and a record that never had
 /// the owner's bit.
-const OWNER_EXECUTE_REMEDY: &str = "Git run by the hook's owner needs the owner's execute bit. If the hook was changed after SpecGit recorded it, restore its recorded mode on that file (`chmod u+x` when only the owner's execute bit was removed). If the record itself lacks the owner's execute bit (left by an older version; for a guard set up with `specgit setup`, `chmod u+x` alone then reports `ownership_conflict`), first put that file back at its recorded mode (for example undo an earlier `chmod u+x` with `chmod u-x`), then run `specgit setup --hook-purpose guard` in the worktree that owns the guard (once the guard is in shared custody, in any worktree that uses it): it adds the owner's execute bit and records it in the same transaction. In a copied checkout that `specgit setup --claim-root` refused for this hook, repair the guard in the original checkout first as `specgit doctor` there describes, then copy the repository again. For a guard installed with `specgit guard --install`, `chmod u+x` on that file or `specgit guard --install` is enough. Nothing was changed.";
+const OWNER_EXECUTE_REMEDY: &str = "Git run by the hook's owner needs the owner's execute bit. If the hook was changed after SpecGit recorded it, restore its recorded mode on that file (`chmod u+x` when only the owner's execute bit was removed). If the record itself lacks the owner's execute bit (left by an older version; for a guard set up with `specgit setup`, `chmod u+x` alone then reports `ownership_conflict`), first put that file back at its recorded mode (for example undo an earlier `chmod u+x` with `chmod u-x`), then run `specgit setup --hook-purpose guard` in the worktree that owns the guard (once the guard is in shared custody, in any worktree that uses it): it adds the owner's execute bit and records it in the same transaction. In a copied checkout that `specgit setup --claim-root` refused for this hook, that copy is the worktree named above and the claim takes the place of setup: restore the recorded mode there, or run `chmod u+x` there when the record has no execute bit at all (the claim re-records that change), then preview the claim again; only a record that lets just its group or other users execute the hook cannot be re-recorded by the claim, so repair that one in the original checkout as `specgit doctor` there describes, then copy the repository again. For a guard installed with `specgit guard --install`, `chmod u+x` on that file or `specgit guard --install` is enough. Nothing was changed.";
 
 impl HookSite<'_> {
     fn finding(&self, message: &str, remedy: &str) -> Diagnostic {
@@ -1743,7 +1743,7 @@ impl HookSite<'_> {
     /// The remedy prefix every finding shares: where the repair is made.
     fn repair_in(&self) -> String {
         format!(
-            "Repair the {} in the worktree {} that owns the guard; a worktree that only borrows the guard cannot repair it.",
+            "Repair the {} in the worktree {} that owns the guard.",
             self.describe(),
             self.owner.display()
         )
@@ -1788,7 +1788,10 @@ impl HookSite<'_> {
                 "The recorded {} does not exist, so Git cannot run its guard.",
                 self.describe()
             ),
-            &self.restore_block(),
+            &format!(
+                "{} Nothing was changed. Restore that hook file as SpecGit recorded it (the first line the guard generates, `#!/bin/sh`, the managed block recorded for this hook exactly once, and the owner's execute bit, for example `chmod u+x`), then rerun the command that reported this.",
+                self.repair_in()
+            ),
         )
     }
 
@@ -1916,8 +1919,11 @@ pub(crate) fn rebased_receipts(
                 "The recorded Git guard receipt does not list exactly the pre-commit and pre-push hooks.",
             ));
         }
-        let mut inspected = Vec::new();
-        for (stage, hook) in &mut receipt.hooks {
+        // The receipt itself is proved for every hook before any hook file is
+        // judged, so a damaged hook never hides an invalid receipt
+        // (`ownership_conflict`) behind an evidence finding.
+        let mut anchored = Vec::new();
+        for (stage, hook) in &receipt.hooks {
             let moved = assets::rebase_path(&hook.path, recorded, current).ok_or_else(|| {
                 refuse("A recorded Git hook lies outside the recorded project root.")
             })?;
@@ -1927,12 +1933,16 @@ pub(crate) fn rebased_receipts(
                 ));
             }
             // A receipt whose recorded block is not a guard block proves nothing
-            // about the hook; `health_plan` refuses it before judging the hook.
+            // about the hook.
             if !valid_block(stage, &hook.block) {
                 return Err(refuse(
                     "The recorded Git guard receipt holds a hook block with an invalid format.",
                 ));
             }
+            anchored.push(moved);
+        }
+        let mut inspected = Vec::new();
+        for ((stage, hook), moved) in receipt.hooks.iter_mut().zip(anchored) {
             let current_hook = Snapshot::read(&moved)?;
             // The same evidence check `doctor` and `setup` apply, in the same
             // order (shebang, owner's execute bit, recorded block); the checkout
