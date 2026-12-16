@@ -183,7 +183,8 @@ fn ends_path(next: Option<u8>) -> bool {
     })
 }
 
-/// Files kept byte for byte, each with the snapshot that was inspected.
+/// Files kept byte for byte: each backup with the fingerprint of the bytes that
+/// were inspected, each subscription state with its inspected snapshot.
 #[derive(Default)]
 struct Retained {
     /// Fingerprints only: a backup holds tens of MiB, and its bytes are dropped

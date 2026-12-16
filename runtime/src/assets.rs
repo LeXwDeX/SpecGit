@@ -399,6 +399,9 @@ impl Fingerprint {
             }
             digest.update(&buffer[..read]);
         }
+        // As for a snapshot read, an ancestor swapped while the file was read
+        // makes the content unattributable to the path.
+        safe_path(path)?;
         let same = seen == self.len
             && digest
                 .finalize()

@@ -2221,7 +2221,7 @@ fn claim_edited_while_paused(
 ) -> (Value, BTreeMap<PathBuf, Vec<u8>>) {
     let before = without_transactions(tree(&pair.copy));
     let pause = tempfile::tempdir().unwrap();
-    let child = pair
+    let mut child = pair
         .fixture_command(&pair.copy, &["setup", "--claim-root", "--expect", sha])
         .env("SPECGIT_FIXTURE_ASSET_PAUSE", point)
         .env("SPECGIT_FIXTURE_ASSET_PAUSE_DIR", pause.path())
@@ -2231,10 +2231,12 @@ fn claim_edited_while_paused(
         .unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !pause.path().join("ready").exists() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the claim never paused at {point}"
-        );
+        if std::time::Instant::now() >= deadline {
+            // Do not leave a paused claim holding the project lock behind.
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the claim never paused at {point}");
+        }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     mutate();

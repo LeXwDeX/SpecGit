@@ -1448,8 +1448,8 @@ or changed after the preview changes `preview_sha256`; a backup changed after
 planning fails the claim with `concurrent_edit` like the other read
 dependencies. The claim holds a kept backup only by its length, permissions and
 SHA-256, never its bytes, so a backup of tens of MiB costs no memory while the
-claim holds its lock. It streams each backup in full once before the first
-write and once after the last (a change found after the writes rolls the claim
+claim holds its lock. Under the lock it reads each backup in full three times:
+once to re-plan the claim, once before the first write and once after the last (a change found after the writes rolls the claim
 back and fails it with `concurrent_edit`); before each write in between it
 compares only the length, timestamps and file identity, and judges any
 difference by streaming the content, so the data read under the lock does not
