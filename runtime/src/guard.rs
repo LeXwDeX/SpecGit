@@ -2467,14 +2467,12 @@ async fn setup_plan_inner(
             let current = Snapshot::read(&hooks.join(stage))?;
             let text = std::str::from_utf8(current.bytes.as_deref().unwrap_or_default())
                 .map_err(|_| rejected("The borrowed guard is not UTF-8."))?;
-            let shell = text.lines().next().unwrap_or_default();
+            // The shebang is judged as `health_plan` judges it, so a guard that
+            // setup borrows is one that `doctor` here then accepts.
             if expected.path != hooks.join(stage)
                 || !valid_block(stage, &expected.block)
                 || text.matches(&expected.block).count() != 1
-                || !shell.starts_with("#!")
-                || !["sh", "bash", "zsh"]
-                    .iter()
-                    .any(|name| shell.contains(name))
+                || hook_shebang(text).is_err()
             {
                 return Err(rejected("The borrowed guard is changed or incomplete."));
             }

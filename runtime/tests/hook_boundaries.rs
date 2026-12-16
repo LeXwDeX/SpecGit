@@ -1656,6 +1656,26 @@ fn doctor_in_a_borrowing_worktree_checks_the_shebang_before_the_execute_bit() {
     );
 }
 
+/// A linked worktree's setup refuses to borrow a shared hook whose shebang
+/// `doctor` would reject, even when the interpreter's name contains `sh`.
+#[cfg(unix)]
+#[test]
+fn setup_refuses_to_borrow_a_shared_hook_with_an_unsupported_shebang() {
+    for shebang in ["#!/bin/dash", "#!/usr/bin/fish", "#!/bin/sh -- x"] {
+        let f = install_recorded_guard(0o755);
+        let path = f.root.join(".git/hooks/pre-commit");
+        let script = fs::read_to_string(&path).unwrap();
+        fs::write(
+            &path,
+            format!("{shebang}\n{}", script.split_once('\n').unwrap().1),
+        )
+        .unwrap();
+        let (_parent, sibling) = add_linked_worktree(&f.root, "linked");
+        let refused = run_in(&f, &sibling, &SETUP_GUARD);
+        assert_ne!(refused["exit"], 0, "{shebang}: {refused}");
+    }
+}
+
 /// A borrower whose other shared hook no longer matches the owner's record still
 /// reports `ownership_conflict`, even when the first hook is not runnable.
 #[cfg(unix)]
