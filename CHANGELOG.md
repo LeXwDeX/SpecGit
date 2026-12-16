@@ -6,6 +6,8 @@ and [release procedure](runtime/distribution/README.md).
 
 # Unreleased
 
+# 2.27.2
+
 - Make `doctor` in a linked worktree that borrows another worktree's Git guard also validate the shebang of the shared hooks. The borrowing worktree has no receipt of its own, so after the owning sibling worktree's record proved the hook it checked only the owner's execute bit; a shared hook whose first line is not a supported shell shebang (a missing shebang, `python3`, `node`, or one of the shebang forms the guard cannot wrap) was reported as healthy there while the owner worktree's `doctor` rejected it. `doctor` now applies the same shebang validation as the owner worktree, before the execute-bit check and in the same order, and reports the same `unknown` guard check with the same `evidence_rejected` diagnostic and message; its remedy additionally names the owner worktree, where the hook is repaired. Once the owner repairs the hook, the borrower's `doctor` returns to its previous output. The ownership proof is unchanged and still comes first (an unproved hook still reports `ownership_conflict`), `doctor` still writes nothing, and no command, flag, JSON field or diagnostic code changes. (#1036)
 - **Compatibility changes.**
   - `doctor` in a borrowing linked worktree can newly report an `unknown` guard check with an `evidence_rejected` diagnostic when the shared hook's shebang is not supported. The same hook already produced this report in the owner worktree. Output is unchanged while the shared hook's shebang is supported and runnable, and in worktrees that borrow no guard.
