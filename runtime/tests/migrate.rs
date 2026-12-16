@@ -1464,8 +1464,10 @@ fn migrate_under_backup_limit(f: &Fixture, path: &Path, extra: &[&str]) -> Value
         .env("SPECGIT_FIXTURE_BACKUP_LIMIT", "1024")
         .output()
         .unwrap();
-    serde_json::from_slice::<Value>(&out.stdout)
-        .unwrap_or_else(|_| panic!("stdout={:?} stderr={:?}", out.stdout, out.stderr))
+    let value = serde_json::from_slice::<Value>(&out.stdout)
+        .unwrap_or_else(|_| panic!("stdout={:?} stderr={:?}", out.stdout, out.stderr));
+    assert_eq!(value["exit"].as_i64(), out.status.code().map(i64::from));
+    value
 }
 
 /// A preview that is both blocked and over the backup bound fails with

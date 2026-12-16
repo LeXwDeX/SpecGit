@@ -114,10 +114,10 @@ pub mod backup {
                 Code::InputLimit,
                 "migration",
                 &format!(
-                    "The backup of the retired v1 assets would be {} bytes, above the {limit} byte bound that a later root claim can read.",
+                    "The backup of the inventoried v1 assets would be {} bytes, above the {limit} byte bound that a later root claim can read.",
                     bytes.len()
                 ),
-                "Nothing was written. Save a copy of the largest retired assets, or of those with very long paths, move them out of the project, then generate a fresh preview.",
+                "Nothing was written. The evidence inventory lists every asset the backup holds; save a copy of the largest, or of those with very long paths, move them out of the project, then generate a fresh preview.",
             ));
         }
         Ok(bytes)
