@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
@@ -109,8 +110,12 @@ test('skipped suites are counted by position, and a final timeout does not claim
   assert.match(last.failures[0], /tests\/last\.rs: timed out after \d+ ms \(phase budget 300 ms\); retained log: /);
 });
 
+// A killed process that its parent has not reaped yet (a zombie, common when PID 1 in a container does not
+// reap orphans) still answers kill(pid, 0). It has stopped executing, so only count a process that is runnable.
 function alive(pid) {
-  try { process.kill(pid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; }
+  try { process.kill(pid, 0); } catch (error) { return error.code !== 'ESRCH'; }
+  const state = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
+  return state.status !== 0 || !state.stdout.trim().startsWith('Z');
 }
 
 test('a timed-out suite takes the processes it started down with it', { skip: process.platform === 'win32' }, async t => {
