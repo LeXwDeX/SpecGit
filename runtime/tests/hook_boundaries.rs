@@ -1671,8 +1671,23 @@ fn setup_refuses_to_borrow_a_shared_hook_with_an_unsupported_shebang() {
         )
         .unwrap();
         let (_parent, sibling) = add_linked_worktree(&f.root, "linked");
+        let before = write_snapshot(&f.root);
         let refused = run_in(&f, &sibling, &SETUP_GUARD);
         assert_ne!(refused["exit"], 0, "{shebang}: {refused}");
+        // Refused by the borrow check itself, not by some unrelated failure.
+        let diagnostic = &refused["diagnostics"][0];
+        assert_eq!(
+            diagnostic["code"], "evidence_rejected",
+            "{shebang}: {refused}"
+        );
+        assert!(
+            diagnostic["message"]
+                .as_str()
+                .unwrap()
+                .contains("borrowed guard is changed or incomplete"),
+            "{shebang}: {refused}"
+        );
+        assert_eq!(write_snapshot(&f.root), before, "{shebang}: setup wrote");
     }
 }
 
