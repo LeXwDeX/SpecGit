@@ -371,7 +371,8 @@ fn leased_budget_seconds(child: &mut WatchProcess) -> u64 {
             .and_then(|s| s.lease.as_ref())
             .filter(|l| l.pid == child.id())
         {
-            return lease.deadline - lease.started_at;
+            child.lease_deadline = Some(lease.deadline);
+            return lease.deadline.saturating_sub(lease.started_at);
         }
         assert!(
             child.try_wait().unwrap().is_none(),
@@ -385,6 +386,14 @@ fn leased_budget_seconds(child: &mut WatchProcess) -> u64 {
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+}
+
+/// The observer computes its lease deadline from one whole-second clock read
+/// and records `started_at` from a later one, after taking the lease lock. When
+/// a second boundary falls between them the leased window is one second short
+/// of the applied budget, so both values prove that budget was applied.
+fn leased_budget_matches(leased: u64, applied: u64) -> bool {
+    (applied.saturating_sub(1)..=applied).contains(&leased)
 }
 
 #[test]
@@ -829,10 +838,10 @@ fn watch_uses_project_observation_defaults_when_cli_values_are_omitted() {
     // The applied `max_wait_seconds` is the lease's own window; the child then
     // times out by itself, bounded by that lease, so no wall-clock threshold
     // here depends on how fast the machine schedules it.
-    assert_eq!(
-        leased_budget_seconds(&mut child),
-        4,
-        "project max_wait_seconds was not applied: {}",
+    let budget = leased_budget_seconds(&mut child);
+    assert!(
+        leased_budget_matches(budget, 4),
+        "project max_wait_seconds was not applied: budget={budget} {}",
         child.diagnostic()
     );
     finish_watcher(&mut child);
@@ -885,10 +894,10 @@ fn explicit_watch_values_override_project_observation_defaults() {
         &identity,
         "explicit-observation-overrides",
     );
-    assert_eq!(
-        leased_budget_seconds(&mut child),
-        2,
-        "explicit timeout_seconds was not applied: {}",
+    let budget = leased_budget_seconds(&mut child);
+    assert!(
+        leased_budget_matches(budget, 2),
+        "explicit timeout_seconds was not applied: budget={budget} {}",
         child.diagnostic()
     );
     finish_watcher(&mut child);
@@ -2151,7 +2160,14 @@ fn process_death_releases_lease_and_resume_rereads_before_delivery() {
 #[cfg(unix)]
 #[test]
 fn cancellation_records_intent_and_reaps_the_owned_native_child() {
-    use std::{process::Stdio, time::Duration};
+    use std::{
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+    // Liveness guard only: the observer's own default budget is 30 minutes, so
+    // without it a regression that never reaches the hanging read would stall
+    // the suite instead of failing. No assertion compares how long the read took.
+    const HANG_GUARD: Duration = Duration::from_secs(120);
     let f = fixture("github");
     f.edit(|s| s["read_failure"] = json!("hang"));
     let mut child = f
@@ -2167,8 +2183,9 @@ fn cancellation_records_intent_and_reaps_the_owned_native_child() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    // The observer records the hanging reader's pid before it can finish, and it
-    // ends by its own budget at the latest; waiting for that fact needs no clock.
+    // The observer records the hanging reader's pid before it can finish; the
+    // guard only turns a stall into a failure and is far above any normal wait.
+    let guard = Instant::now() + HANG_GUARD;
     let reader = loop {
         if let Some(pid) = f.state()["hanging_reader_pid"].as_u64() {
             break pid;
@@ -2177,6 +2194,11 @@ fn cancellation_records_intent_and_reaps_the_owned_native_child() {
             child.try_wait().unwrap().is_none(),
             "the observer ended before its native read hung"
         );
+        if Instant::now() >= guard {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the observer never reached its hanging native read");
+        }
         std::thread::sleep(Duration::from_millis(10));
     };
     // SAFETY: the PID belongs to the child spawned by this test.
@@ -2359,11 +2381,14 @@ fn final_local_revalidation_is_bounded_and_leaves_a_resumable_receipt() {
     let out = command.output().unwrap();
     let result: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(result["status"], "timed_out", "{result}");
-    // The hanging Git fixture sleeps for 120 seconds. An observer that waited for
-    // it returned after that sleep; one that killed it at its one-second deadline
-    // returned long before, however slowly a loaded machine schedules the kill.
+    // The hanging Git fixture sleeps for 120 seconds, and a per-command process
+    // deadline would still end it after `Limits::default().timeout`. An observer
+    // that ignored its one-second deadline returned after one of those; one that
+    // killed the child at that deadline returned before, however slowly a loaded
+    // machine schedules the kill.
+    let escaped = HANGING_GIT_SLEEP.min(specgit::process::Limits::default().timeout);
     assert!(
-        start.elapsed() < HANGING_GIT_SLEEP / 2,
+        start.elapsed() < escaped,
         "Final local Git escaped observer deadline: {:?}",
         start.elapsed()
     );
