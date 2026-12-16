@@ -1613,6 +1613,18 @@ fn a_migration_file_that_is_not_an_authentic_backup_still_blocks_the_claim() {
         ("entries are not a list", "e", |backup| {
             backup["entries"] = json!("none");
         }),
+        ("an entry is not a record", "f", |backup| {
+            backup["entries"] = json!(["none"]);
+        }),
+        ("an entry lacks a field", "g", |backup| {
+            backup["entries"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("readonly");
+        }),
+        ("git_dir is missing", "h", |backup| {
+            backup.as_object_mut().unwrap().remove("git_dir");
+        }),
     ];
     for (what, seed, edit) in cases {
         let pair = Pair::new();

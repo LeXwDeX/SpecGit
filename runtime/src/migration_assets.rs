@@ -32,12 +32,18 @@ pub mod backup {
     const DEPTH: usize = 4;
 
     /// One retired asset: its path, the digest and base64 bytes of what was
-    /// read (both absent when it was absent) and its read-only flag.
+    /// read (both absent when it was absent) and its read-only flag. `migrate`
+    /// always writes every field, `null` for an absent value, so a missing
+    /// field is not a backup it wrote: `deserialize_with` keeps serde from
+    /// reading a missing optional field as `None`.
     #[derive(Debug, Deserialize, Serialize)]
     pub struct Entry {
         pub path: PathBuf,
+        #[serde(deserialize_with = "Option::deserialize")]
         pub sha256: Option<String>,
+        #[serde(deserialize_with = "Option::deserialize")]
         pub base64: Option<String>,
+        #[serde(deserialize_with = "Option::deserialize")]
         pub readonly: Option<bool>,
     }
 

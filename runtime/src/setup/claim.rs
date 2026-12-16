@@ -265,10 +265,10 @@ fn scan_for_recorded_root(
             {
                 continue;
             }
-            let backup = backup_name_digest(&path, &backups);
+            let backup_digest = backup_name_digest(&path, &backups);
             let subscription = subscription_key(&path, &subscriptions);
-            let kept = backup.is_some() || subscription.is_some();
-            let limit = if backup.is_some() {
+            let kept = backup_digest.is_some() || subscription.is_some();
+            let limit = if backup_digest.is_some() {
                 BACKUP_FILE_LIMIT
             } else if subscription.is_some() {
                 crate::declaration::MAX_BYTES as u64
@@ -321,8 +321,8 @@ fn scan_for_recorded_root(
             if !names_recorded(bytes) {
                 continue;
             }
-            let recognized_backup =
-                backup.is_some_and(|digest| is_migration_backup(bytes, digest, recorded, current));
+            let recognized_backup = backup_digest
+                .is_some_and(|digest| is_migration_backup(bytes, digest, recorded, current));
             let recognized_subscription = subscription
                 .is_some_and(|key| is_subscription_state(bytes, key, recorded, current));
             match snapshot {
