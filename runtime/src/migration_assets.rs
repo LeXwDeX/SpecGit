@@ -85,6 +85,16 @@ pub mod backup {
     /// a backup in the format `migrate` writes.
     pub fn decode(bytes: &[u8], limit: usize) -> Option<Archive> {
         let value = input::json(bytes, limit, DEPTH).ok()?;
+        // `migrate` writes the archive and each entry as JSON objects. Serde also
+        // reads a struct from a positional array, which `migrate` never writes.
+        let records = value.is_object()
+            && value
+                .get("entries")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|entries| entries.iter().all(serde_json::Value::is_object));
+        if !records {
+            return None;
+        }
         let archive: Archive = serde_json::from_value(value).ok()?;
         (archive.version == VERSION).then_some(archive)
     }
