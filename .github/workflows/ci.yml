@@ -158,8 +158,10 @@ jobs:
       - name: Install native executable
         timeout-minutes: 15
         run: node scripts/native-resume.mjs --phase install --target '${{ matrix.target }}'
+      # The slowest macOS run of this step took about 11.8 minutes, so 15 minutes
+      # left less than 1.5x headroom.
       - name: Repeat public journeys through the installed native executable
-        timeout-minutes: 15
+        timeout-minutes: 20
         run: node scripts/native-resume.mjs --phase profile --target '${{ matrix.target }}'
       # A failure before native-resume starts leaves both paths empty. An
       # empty upload path expands to `/` and scans the whole filesystem.
