@@ -595,7 +595,7 @@ fn a_fingerprint_judges_content_and_permissions_without_holding_the_bytes() {
     let (_temp, root) = fixture();
     let path = root.join("backup.json");
     fs::write(&path, vec![b'a'; 1 << 20]).unwrap();
-    let fingerprint = Fingerprint::of(&path, &Snapshot::read(&path).unwrap()).unwrap();
+    let mut fingerprint = Fingerprint::of(&Snapshot::read(&path).unwrap()).unwrap();
     assert_eq!(fingerprint.size(), 1 << 20);
     assert_eq!(
         fingerprint.sha256(),
@@ -641,4 +641,15 @@ fn a_fingerprint_judges_content_and_permissions_without_holding_the_bytes() {
     // A directory in its place is not a regular file.
     fs::create_dir(&path).unwrap();
     assert!(fingerprint.unchanged(&path, Recheck::Content).is_err());
+
+    // A file edited after its snapshot was read and before it was fingerprinted
+    // is a change even for the first cheap check: no stamp is trusted until a
+    // content pass has matched the fingerprinted bytes.
+    let raced = root.join("raced.json");
+    fs::write(&raced, vec![b'a'; 4096]).unwrap();
+    let snapshot = Snapshot::read(&raced).unwrap();
+    fs::write(&raced, vec![b'b'; 4096]).unwrap();
+    let mut fingerprint = Fingerprint::of(&snapshot).unwrap();
+    assert!(!fingerprint.unchanged(&raced, Recheck::Cheap).unwrap());
+    assert!(!fingerprint.unchanged(&raced, Recheck::Cheap).unwrap());
 }

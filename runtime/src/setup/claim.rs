@@ -323,7 +323,7 @@ fn scan_for_recorded_root(
                 .is_some_and(|key| is_subscription_state(bytes, key, recorded, current));
             match snapshot {
                 Some(snapshot) if recognized_backup => {
-                    let fingerprint = assets::Fingerprint::of(&path, &snapshot)
+                    let fingerprint = assets::Fingerprint::of(&snapshot)
                         .map_err(|_| refuse("A SpecGit state file cannot be read."))?;
                     retained.backups.push((path, fingerprint));
                 }
@@ -732,7 +732,7 @@ pub(super) async fn standalone_checkout(
 /// A read dependency on a large kept file: it must still hold the inspected
 /// bytes and permissions, or the write fails as a concurrent edit.
 fn verify_fingerprints(
-    fingerprints: &[(PathBuf, assets::Fingerprint)],
+    fingerprints: &mut [(PathBuf, assets::Fingerprint)],
     recheck: Recheck,
 ) -> Result<(), Diagnostic> {
     for (path, fingerprint) in fingerprints {
@@ -781,19 +781,20 @@ pub(super) async fn apply_locked(
         ));
     }
     let dependencies = locked.dependencies;
-    let fingerprints = locked.fingerprints;
+    let mut fingerprints = locked.fingerprints;
     crate::setup::project::verify_dependencies(&dependencies)?;
-    verify_fingerprints(&fingerprints, Recheck::Content)?;
+    verify_fingerprints(&mut fingerprints, Recheck::Content)?;
     // A large kept file is streamed in full once before the first write and once
     // after the last. Between writes only its length, timestamps and identity
-    // are compared, so the data read under the lock does not grow with the
-    // number of records the claim rewrites; any change those fields show is
-    // judged by content, exactly as a full check would.
+    // are compared against those the last content pass confirmed, so the data
+    // read under the lock does not grow with the number of records the claim
+    // rewrites; any change those fields show is judged by content, exactly as a
+    // full check would.
     let applied = store.apply_recording_checked(locked.changes, &[], |_| {
         crate::setup::project::verify_dependencies(&dependencies)?;
-        verify_fingerprints(&fingerprints, Recheck::Cheap)
+        verify_fingerprints(&mut fingerprints, Recheck::Cheap)
     })?;
-    if let Err(finding) = verify_fingerprints(&fingerprints, Recheck::Content) {
+    if let Err(finding) = verify_fingerprints(&mut fingerprints, Recheck::Content) {
         store.rollback(&applied.transaction)?;
         return Err(finding);
     }

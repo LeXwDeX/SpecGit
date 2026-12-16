@@ -288,16 +288,19 @@ pub struct Fingerprint {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Recheck {
     /// Compare the content only when the file's length, timestamps or identity
-    /// differ from those observed when the fingerprint was taken. It reads
-    /// nothing from an untouched file, so it can run before every write.
+    /// differ from those the last content pass confirmed. It reads nothing from
+    /// a file untouched since then, so it can run before every write. A
+    /// fingerprint that no content pass has confirmed yet is always streamed.
     Cheap,
     /// Stream the whole file and compare its content.
     Content,
 }
 
-/// What the filesystem reports about a file apart from its bytes. Any write,
-/// replacement or `chmod` moves at least one field; the change time cannot be
-/// set back by the writer on Unix.
+/// What the filesystem reports about a file apart from its bytes. A write,
+/// replacement or `chmod` normally moves at least one field, and the change
+/// time cannot be set back by the writer on Unix; but timestamps are only as
+/// fine as the filesystem clock, and Windows has no change time, so a cheap
+/// check is an early refusal and a content pass stays the final authority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Stamp {
     len: u64,
@@ -323,20 +326,20 @@ impl Stamp {
 }
 
 impl Fingerprint {
-    /// Fingerprint the bytes just read from `path`. The caller drops the
-    /// snapshot afterwards; the file is not read again here.
-    pub fn of(path: &Path, snapshot: &Snapshot) -> Result<Self, Diagnostic> {
+    /// Fingerprint the bytes of a snapshot just read. The caller drops the
+    /// snapshot afterwards; the file is not read again here. No timestamps are
+    /// taken: the file may have changed since the snapshot was read, so only a
+    /// later content pass that matches these bytes confirms a stamp.
+    pub fn of(snapshot: &Snapshot) -> Result<Self, Diagnostic> {
         let bytes = snapshot
             .bytes
             .as_deref()
             .ok_or_else(|| error(Code::OwnershipConflict, "A fingerprinted file is absent."))?;
-        let meta =
-            fs::symlink_metadata(path).map_err(|e| filesystem_error("snapshot_metadata", &e))?;
         Ok(Self {
             len: bytes.len() as u64,
             sha256: hash(bytes),
             permissions: snapshot.permissions.clone(),
-            stamp: meta.is_file().then(|| Stamp::of(&meta)),
+            stamp: None,
         })
     }
 
@@ -351,8 +354,10 @@ impl Fingerprint {
     /// Whether `path` still holds the same bytes with the same permissions. A
     /// missing file, a different length, other content or other permissions is
     /// `false`; a path that is no longer a regular file is an error, as for a
-    /// snapshot read.
-    pub fn unchanged(&self, path: &Path, recheck: Recheck) -> Result<bool, Diagnostic> {
+    /// snapshot read. A content pass that matches, with the file's stamp the
+    /// same before and after it, records that stamp, so later cheap checks of
+    /// a file touched once do not stream it again.
+    pub fn unchanged(&mut self, path: &Path, recheck: Recheck) -> Result<bool, Diagnostic> {
         safe_path(path)?;
         let meta = match fs::symlink_metadata(path) {
             Ok(meta) => meta,
@@ -371,7 +376,8 @@ impl Fingerprint {
         {
             return Ok(false);
         }
-        if recheck == Recheck::Cheap && self.stamp == Some(Stamp::of(&meta)) {
+        let observed = Stamp::of(&meta);
+        if recheck == Recheck::Cheap && self.stamp == Some(observed) {
             return Ok(true);
         }
         #[cfg(feature = "test-fixtures")]
@@ -393,13 +399,22 @@ impl Fingerprint {
             }
             digest.update(&buffer[..read]);
         }
-        Ok(seen == self.len
+        let same = seen == self.len
             && digest
                 .finalize()
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
                 .collect::<String>()
-                == self.sha256)
+                == self.sha256;
+        // Adopt the stamp only when nothing moved it during the read, so a
+        // write racing the pass is never confirmed by it.
+        if same
+            && fs::symlink_metadata(path)
+                .is_ok_and(|after| after.is_file() && Stamp::of(&after) == observed)
+        {
+            self.stamp = Some(observed);
+        }
+        Ok(same)
     }
 }
 
