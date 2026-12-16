@@ -588,3 +588,57 @@ fn asset_lock_rejects_symlink_without_touching_target() {
     assert!(specgit::assets::AssetStore::lock(&root, &[], Duration::from_secs(1)).is_err());
     assert_eq!(fs::read(foreign).unwrap(), b"foreign");
 }
+
+#[test]
+fn a_fingerprint_judges_content_and_permissions_without_holding_the_bytes() {
+    use specgit::assets::{Fingerprint, Recheck};
+    let (_temp, root) = fixture();
+    let path = root.join("backup.json");
+    fs::write(&path, vec![b'a'; 1 << 20]).unwrap();
+    let fingerprint = Fingerprint::of(&path, &Snapshot::read(&path).unwrap()).unwrap();
+    assert_eq!(fingerprint.size(), 1 << 20);
+    assert_eq!(
+        fingerprint.sha256(),
+        specgit::assets::hash(&vec![b'a'; 1 << 20])
+    );
+    for recheck in [Recheck::Cheap, Recheck::Content] {
+        assert!(fingerprint.unchanged(&path, recheck).unwrap());
+    }
+
+    // Rewriting the same bytes, or touching the file, is not a change.
+    fs::write(&path, vec![b'a'; 1 << 20]).unwrap();
+    for recheck in [Recheck::Cheap, Recheck::Content] {
+        assert!(
+            fingerprint.unchanged(&path, recheck).unwrap(),
+            "{recheck:?}"
+        );
+    }
+
+    // The same length with one byte changed, a different length, a replacement
+    // file with other bytes, and a missing file are all changes.
+    let mut edited = vec![b'a'; 1 << 20];
+    edited[1 << 19] = b'b';
+    fs::write(&path, &edited).unwrap();
+    for recheck in [Recheck::Cheap, Recheck::Content] {
+        assert!(
+            !fingerprint.unchanged(&path, recheck).unwrap(),
+            "{recheck:?}"
+        );
+    }
+    fs::write(&path, vec![b'a'; (1 << 20) + 1]).unwrap();
+    assert!(!fingerprint.unchanged(&path, Recheck::Cheap).unwrap());
+    let swap = root.join("swap.json");
+    fs::write(&swap, &edited).unwrap();
+    fs::rename(&swap, &path).unwrap();
+    assert!(!fingerprint.unchanged(&path, Recheck::Cheap).unwrap());
+    fs::remove_file(&path).unwrap();
+    for recheck in [Recheck::Cheap, Recheck::Content] {
+        assert!(
+            !fingerprint.unchanged(&path, recheck).unwrap(),
+            "{recheck:?}"
+        );
+    }
+    // A directory in its place is not a regular file.
+    fs::create_dir(&path).unwrap();
+    assert!(fingerprint.unchanged(&path, Recheck::Content).is_err());
+}

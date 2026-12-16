@@ -511,6 +511,7 @@ fn plan(root: &Path, git_dir: &Path, hook_root: &Path) -> Result<Plan, Diagnosti
     Ok(Plan {
         changes,
         dependencies,
+        fingerprints: Vec::new(),
         evidence,
         store_path,
         state_root,

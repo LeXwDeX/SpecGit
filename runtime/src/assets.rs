@@ -46,6 +46,18 @@ fn fixture_pause(point: &str) {
     }
 }
 
+/// Append a named event to the file a fixture test selects, so a test can count
+/// work that a command does not report, such as full-content passes.
+#[cfg(feature = "test-fixtures")]
+fn fixture_event(event: &str) {
+    let Some(log) = std::env::var_os("SPECGIT_FIXTURE_ASSET_EVENTS") else {
+        return;
+    };
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(log) {
+        let _ = writeln!(file, "{event}");
+    }
+}
+
 #[cfg(feature = "test-fixtures")]
 fn fixture_atomic_pause(path: &Path, point: &str) {
     if std::env::var_os("SPECGIT_FIXTURE_ASSET_PAUSE_TARGET")
@@ -260,6 +272,137 @@ impl Snapshot {
         self.bytes.as_deref().map(hash)
     }
 }
+/// The identity of a large file kept only as evidence: its length, permissions
+/// and SHA-256, never its bytes. A read dependency on such a file holds a few
+/// dozen bytes however large the file is, and a check streams the file instead
+/// of buffering it.
+#[derive(Clone, Debug)]
+pub struct Fingerprint {
+    len: u64,
+    sha256: String,
+    permissions: Option<Permissions>,
+    stamp: Option<Stamp>,
+}
+
+/// How hard a [`Fingerprint`] check looks at the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recheck {
+    /// Compare the content only when the file's length, timestamps or identity
+    /// differ from those observed when the fingerprint was taken. It reads
+    /// nothing from an untouched file, so it can run before every write.
+    Cheap,
+    /// Stream the whole file and compare its content.
+    Content,
+}
+
+/// What the filesystem reports about a file apart from its bytes. Any write,
+/// replacement or `chmod` moves at least one field; the change time cannot be
+/// set back by the writer on Unix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+impl Stamp {
+    fn of(meta: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+        };
+        Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            identity,
+        }
+    }
+}
+
+impl Fingerprint {
+    /// Fingerprint the bytes just read from `path`. The caller drops the
+    /// snapshot afterwards; the file is not read again here.
+    pub fn of(path: &Path, snapshot: &Snapshot) -> Result<Self, Diagnostic> {
+        let bytes = snapshot
+            .bytes
+            .as_deref()
+            .ok_or_else(|| error(Code::OwnershipConflict, "A fingerprinted file is absent."))?;
+        let meta =
+            fs::symlink_metadata(path).map_err(|e| filesystem_error("snapshot_metadata", &e))?;
+        Ok(Self {
+            len: bytes.len() as u64,
+            sha256: hash(bytes),
+            permissions: snapshot.permissions.clone(),
+            stamp: meta.is_file().then(|| Stamp::of(&meta)),
+        })
+    }
+
+    pub fn size(&self) -> u64 {
+        self.len
+    }
+
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
+    /// Whether `path` still holds the same bytes with the same permissions. A
+    /// missing file, a different length, other content or other permissions is
+    /// `false`; a path that is no longer a regular file is an error, as for a
+    /// snapshot read.
+    pub fn unchanged(&self, path: &Path, recheck: Recheck) -> Result<bool, Diagnostic> {
+        safe_path(path)?;
+        let meta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(filesystem_error("snapshot_metadata", &e)),
+        };
+        if !meta.is_file() {
+            return Err(error(
+                Code::OwnershipConflict,
+                "An asset destination is not a regular file.",
+            ));
+        }
+        if meta.len() != self.len
+            || PermissionRecord::capture(Some(&meta.permissions()))
+                != PermissionRecord::capture(self.permissions.as_ref())
+        {
+            return Ok(false);
+        }
+        if recheck == Recheck::Cheap && self.stamp == Some(Stamp::of(&meta)) {
+            return Ok(true);
+        }
+        #[cfg(feature = "test-fixtures")]
+        fixture_event(&format!("content-pass:{}", path.display()));
+        let mut digest = Sha256::new();
+        let mut file = open_regular(path).map_err(|e| filesystem_error("snapshot_open", &e))?;
+        let mut buffer = vec![0u8; 64 * 1024];
+        let mut seen = 0u64;
+        loop {
+            let read = file
+                .read(&mut buffer)
+                .map_err(|e| filesystem_error("snapshot_read", &e))?;
+            if read == 0 {
+                break;
+            }
+            seen += read as u64;
+            if seen > self.len {
+                return Ok(false);
+            }
+            digest.update(&buffer[..read]);
+        }
+        Ok(seen == self.len
+            && digest
+                .finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+                == self.sha256)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Change {
     pub path: PathBuf,
