@@ -179,18 +179,16 @@ fn executable_binding(changes: &[Change]) -> &'static str {
     }
 }
 
-fn hook_shebang(before: &str) -> Result<(), Diagnostic> {
+/// Why Git cannot run the guard through this first line, as a clause that
+/// completes "The existing Git <stage> hook <path> ..."; `None` when it can.
+fn shebang_problem(before: &str) -> Option<&'static str> {
     let first = before.lines().next().unwrap_or("");
     if !first.starts_with("#!") {
-        return Err(rejected(
-            "The existing Git hook has no shell shebang and was preserved.",
-        ));
+        return Some("has no shell shebang and was preserved.");
     }
     let raw = &first[2..];
     if raw.contains(['\'', '"', '\\']) {
-        return Err(rejected(
-            "The existing Git hook has an ambiguous shell shebang and was preserved.",
-        ));
+        return Some("has an ambiguous shell shebang and was preserved.");
     }
     let words: Vec<&str> = raw.split_whitespace().collect();
     let interpreter = words.first().and_then(|word| word.rsplit('/').next());
@@ -203,34 +201,24 @@ fn hook_shebang(before: &str) -> Result<(), Diagnostic> {
         .get(shell_index)
         .and_then(|word| word.rsplit('/').next());
     if !matches!(shell, Some("sh" | "bash" | "zsh")) {
-        return Err(rejected(
-            "The existing Git hook is not a supported shell script and was preserved.",
-        ));
+        return Some("is not a supported shell script and was preserved.");
     }
     for word in &words[shell_index + 1..] {
         if *word == "--" {
-            return Err(rejected(
-                "The existing Git hook separates the shell from a script operand and was preserved.",
-            ));
+            return Some("separates the shell from a script operand and was preserved.");
         }
         if !word.starts_with('-') {
-            return Err(rejected(
-                "The existing Git hook invokes a script other than itself and was preserved.",
-            ));
+            return Some("invokes a script other than itself and was preserved.");
         }
         if *word == "-" {
-            return Err(rejected(
-                "The existing Git hook reads its script from stdin and was preserved.",
-            ));
+            return Some("reads its script from stdin and was preserved.");
         }
         if matches!(*word, "--command" | "--stdin")
             || word.starts_with("--command=")
             || word.starts_with("--stdin=")
             || (word.starts_with('-') && !word.starts_with("--") && word[1..].contains(['c', 's']))
         {
-            return Err(rejected(
-                "The existing Git hook invokes an inline shell command and was preserved.",
-            ));
+            return Some("invokes an inline shell command and was preserved.");
         }
         if matches!(
             *word,
@@ -244,23 +232,32 @@ fn hook_shebang(before: &str) -> Result<(), Diagnostic> {
         ) || word.starts_with("--rcfile=")
             || word.starts_with("--init-file=")
         {
-            return Err(rejected(
-                "The existing Git hook suppresses execution or consumes trailing arguments and was preserved.",
-            ));
+            return Some("suppresses execution or consumes trailing arguments and was preserved.");
         }
         if word.starts_with('-')
             && !word.starts_with("--")
             && word[1..].contains(['n', 'D', 't', 'o', 'O'])
         {
-            return Err(rejected(
-                "The existing Git hook uses a shell option that suppresses or changes the script and was preserved.",
-            ));
+            return Some(
+                "uses a shell option that suppresses or changes the script and was preserved.",
+            );
         }
     }
-    Ok(())
+    None
 }
 
-fn insert_after_shebang(before: &str, block: &str) -> Result<String, Diagnostic> {
+fn hook_shebang(site: HookSite<'_>, before: &str) -> Result<(), Diagnostic> {
+    match shebang_problem(before) {
+        Some(problem) => Err(site.shebang(problem)),
+        None => Ok(()),
+    }
+}
+
+fn insert_after_shebang(
+    site: HookSite<'_>,
+    before: &str,
+    block: &str,
+) -> Result<String, Diagnostic> {
     if before.contains("specgit-v2:pre-") {
         return Err(rejected(
             "An unowned SpecGit Git-hook marker already exists.",
@@ -269,7 +266,7 @@ fn insert_after_shebang(before: &str, block: &str) -> Result<String, Diagnostic>
     if before.is_empty() {
         return Ok(format!("#!/bin/sh\n{block}"));
     }
-    hook_shebang(before)?;
+    hook_shebang(site, before)?;
     let split = before.find('\n').map_or(before.len(), |index| index + 1);
     let newline = if before[..split].ends_with('\n') {
         ""
@@ -461,7 +458,14 @@ pub(crate) async fn plan_named_with_executable(
         let exact_generated = old.is_some_and(|old| before == format!("#!/bin/sh\n{}", old.block));
         let (after, created) = if let Some(old) = old {
             if !uninstall {
-                hook_shebang(before)?;
+                hook_shebang(
+                    HookSite {
+                        owner: &root,
+                        stage,
+                        path: &path,
+                    },
+                    before,
+                )?;
             }
             if before.matches(&old.block).count() != 1 {
                 return Err(rejected(
@@ -479,7 +483,15 @@ pub(crate) async fn plan_named_with_executable(
                 return Err(owned_elsewhere(&path, &owner));
             }
             (
-                insert_after_shebang(before, &next_block)?,
+                insert_after_shebang(
+                    HookSite {
+                        owner: &root,
+                        stage,
+                        path: &path,
+                    },
+                    before,
+                    &next_block,
+                )?,
                 change.before.bytes.is_none(),
             )
         };
@@ -800,17 +812,21 @@ pub async fn health_plan(
         let hook_root = config::worktree::hooks(process, &root).await?;
         // Prove the owner of every marked hook first: without the owner's record a
         // borrowing worktree cannot identify the guard, so `ownership_conflict` on
-        // either hook takes precedence over a runnability finding on the other.
+        // either hook takes precedence over a finding on the other. A hook with no
+        // marker at all (its block removed, or the file gone) is judged too when
+        // a sibling's guard record still names it: the guard it borrows is gone.
         let mut borrowed = Vec::new();
         for stage in ["pre-commit", "pre-push"] {
             let path = hook_root.join(stage);
             let snapshot = Snapshot::read(&path)?;
-            let Some(contents) = snapshot.bytes.as_deref() else {
-                continue;
-            };
             let marker = b"specgit-v2:pre-";
-            if contents.windows(marker.len()).any(|part| part == marker) {
-                let Some(owner_root) = owner(process, &root, &path).await? else {
+            let marked = snapshot
+                .bytes
+                .as_deref()
+                .is_some_and(|contents| contents.windows(marker.len()).any(|part| part == marker));
+            if marked {
+                let Some((owner_root, block)) = owner_record(process, &root, &path, true).await?
+                else {
                     return Err(Diagnostic::new(
                         Code::OwnershipConflict,
                         "git_guard_health",
@@ -821,24 +837,26 @@ pub async fn health_plan(
                         "Preserve the hook and recover its ownership receipt or inspect the owning sibling worktree before making changes.",
                     ));
                 };
-                borrowed.push((stage, path, snapshot, owner_root));
+                borrowed.push((stage, path, snapshot, owner_root, block));
+            } else if let Some((owner_root, block)) =
+                owner_record(process, &root, &path, false).await?
+            {
+                borrowed.push((stage, path, snapshot, owner_root, block));
             }
         }
         // A borrowed guard runs through the shared hook: Git cannot run it here
         // exactly when it cannot run it in the owner's worktree, so the same
-        // shebang and execute-bit checks apply, in the owner's order.
-        for (stage, path, snapshot, owner_root) in borrowed {
-            let unrunnable =
-                match std::str::from_utf8(snapshot.bytes.as_deref().unwrap_or_default()) {
-                    Ok(script) => hook_shebang(script).err().or_else(|| {
-                        (!runnable_hook(&snapshot))
-                            .then(|| hook_not_runnable(stage, &path, &snapshot))
-                    }),
-                    Err(_) => Some(rejected("The recorded Git hook is not UTF-8.")),
-                };
-            if let Some(error) = unrunnable {
-                return Err(point_at_owner(error, &root, &owner_root));
-            }
+        // evidence check applies, in the owner's order, and names the owner.
+        for (stage, path, snapshot, owner_root, block) in borrowed {
+            hook_evidence(
+                HookSite {
+                    owner: &owner_root,
+                    stage,
+                    path: &path,
+                },
+                &snapshot,
+                &block,
+            )?;
         }
         return Ok(None);
     };
@@ -881,18 +899,15 @@ pub async fn health_plan(
                 "The recorded Git hook no longer matches the effective hooks path.",
             ));
         }
-        let snapshot = Snapshot::read(&hook.path)?;
-        let script = std::str::from_utf8(snapshot.bytes.as_deref().unwrap_or_default())
-            .map_err(|_| rejected("The recorded Git hook is not UTF-8."))?;
-        hook_shebang(script)?;
-        if !runnable_hook(&snapshot) {
-            return Err(hook_not_runnable(stage, &hook.path, &snapshot));
-        }
-        if script.matches(&hook.block).count() != 1 {
-            return Err(rejected(
-                "The recorded Git-hook block is missing, edited or duplicated.",
-            ));
-        }
+        hook_evidence(
+            HookSite {
+                owner: &root,
+                stage,
+                path: &hook.path,
+            },
+            &Snapshot::read(&hook.path)?,
+            &hook.block,
+        )?;
     }
     let (changes, planned_root, receipt_parent) =
         plan_named(process, &root, false, receipt_name).await?;
@@ -945,6 +960,22 @@ fn permission_bits(permission: &std::fs::Permissions) -> bool {
 
 /// The sibling worktree whose guard receipt records this shared hook file.
 async fn owner(process: &Process, root: &Path, hook: &Path) -> Result<Option<PathBuf>, Diagnostic> {
+    Ok(owner_record(process, root, hook, true)
+        .await?
+        .map(|(owner_root, _)| owner_root))
+}
+
+/// The worktree whose guard receipt records this shared hook file, with the
+/// block it recorded. With `proved`, the hook must still hold that block exactly
+/// once: that is the ownership proof. Without it the record alone names the owner,
+/// which only locates where a hook that lost its block is to be repaired; it
+/// proves nothing and grants nothing.
+async fn owner_record(
+    process: &Process,
+    root: &Path,
+    hook: &Path,
+    proved: bool,
+) -> Result<Option<(PathBuf, String)>, Diagnostic> {
     let Some(stage) = hook.file_name().and_then(|name| name.to_str()) else {
         return Ok(None);
     };
@@ -952,8 +983,10 @@ async fn owner(process: &Process, root: &Path, hook: &Path) -> Result<Option<Pat
         return Ok(None);
     }
     let current = Snapshot::read(hook)?;
-    let Some(current) = current.bytes else {
-        return Ok(None);
+    let current = match (current.bytes, proved) {
+        (Some(bytes), _) => bytes,
+        (None, true) => return Ok(None),
+        (None, false) => Vec::new(),
     };
     let mut candidates: Vec<_> = config::worktree::siblings(process, root)
         .await?
@@ -989,7 +1022,11 @@ async fn owner(process: &Process, root: &Path, hook: &Path) -> Result<Option<Pat
                 continue;
             };
             let same_path = recorded.path == hook
-                || matches!((recorded.path.canonicalize(), hook.canonicalize()), (Ok(a), Ok(b)) if a == b);
+                || matches!((recorded.path.canonicalize(), hook.canonicalize()), (Ok(a), Ok(b)) if a == b)
+                // A hook that no longer exists cannot be canonicalized: compare its directory.
+                || (!proved
+                    && recorded.path.file_name() == hook.file_name()
+                    && matches!((recorded.path.parent().map(Path::canonicalize), hook.parent().map(Path::canonicalize)), (Some(Ok(a)), Some(Ok(b))) if a == b));
             let same_root = hook.parent().is_some_and(|parent| {
             hooks == parent
                 || matches!((hooks.canonicalize(), parent.canonicalize()), (Ok(a), Ok(b)) if a == b)
@@ -997,13 +1034,14 @@ async fn owner(process: &Process, root: &Path, hook: &Path) -> Result<Option<Pat
             if same_path
                 && same_root
                 && valid_block(stage, &recorded.block)
-                && current
-                    .windows(recorded.block.len())
-                    .filter(|part| *part == recorded.block.as_bytes())
-                    .count()
-                    == 1
+                && (!proved
+                    || current
+                        .windows(recorded.block.len())
+                        .filter(|part| *part == recorded.block.as_bytes())
+                        .count()
+                        == 1)
             {
-                return Ok(Some(owner_root));
+                return Ok(Some((owner_root, recorded.block.clone())));
             }
         }
     }
@@ -1669,42 +1707,127 @@ fn executable_only_by_others(snapshot: &Snapshot) -> bool {
     }
 }
 
-/// The remedy for a hook without the owner's execute bit. In the worktree that
-/// holds the record, doctor runs this check before it proves ownership, so it
-/// covers both causes: a hook changed after it was recorded, and a record that
-/// never had the owner's bit. A borrowing worktree proves the owner's record
-/// first and prefixes the owner's worktree to this remedy.
-const OWNER_EXECUTE_REMEDY: &str = "Git run by the hook's owner needs the owner's execute bit. If the hook was changed after SpecGit recorded it, restore its recorded mode on that file (`chmod u+x` when only the owner's execute bit was removed). If the record itself lacks the owner's execute bit (left by an older version; for a guard set up with `specgit setup`, `chmod u+x` alone then reports `ownership_conflict`), first put that file back at its recorded mode (for example undo an earlier `chmod u+x` with `chmod u-x`), then run `specgit setup --hook-purpose guard` in the worktree that owns the guard (once the guard is in shared custody, in any worktree that uses it): it adds the owner's execute bit and records it in the same transaction. For a guard installed with `specgit guard --install`, `chmod u+x` on that file or `specgit guard --install` is enough. Nothing was changed.";
-
-/// A finding about a shared hook, as seen from a worktree that borrows the
-/// guard: the repair belongs to the worktree that owns it.
-fn point_at_owner(mut error: Diagnostic, root: &Path, owner_root: &Path) -> Diagnostic {
-    if owner_root != root {
-        error.remedy = format!(
-            "This worktree borrows the guard that {} owns; run the repair there. {}",
-            owner_root.display(),
-            error.remedy
-        );
-    }
-    error
+/// The guard hook an evidence check judges: the worktree that owns the guard,
+/// the stage and the shared hook file. Every finding names all three, so the
+/// same bad hook reads the same in `setup --claim-root`, `setup` and `doctor`,
+/// whichever worktree runs them.
+#[derive(Clone, Copy)]
+struct HookSite<'a> {
+    owner: &'a Path,
+    stage: &'a str,
+    path: &'a Path,
 }
 
-/// The diagnostic for a recorded hook that Git would not run.
-fn hook_not_runnable(stage: &str, path: &Path, snapshot: &Snapshot) -> Diagnostic {
-    let reason = if executable_only_by_others(snapshot) {
-        "is executable only by its group or other users, but Git run by the file owner checks only the owner's execute bit and will skip it, so the guard does not run"
-    } else {
-        "is not executable by its owner, so Git will skip it and the guard does not run"
+/// The remedy for a hook without the owner's execute bit. Doctor in the owner
+/// worktree runs this check before it proves ownership, so it covers both
+/// causes: a hook changed after it was recorded, and a record that never had
+/// the owner's bit.
+const OWNER_EXECUTE_REMEDY: &str = "Git run by the hook's owner needs the owner's execute bit. If the hook was changed after SpecGit recorded it, restore its recorded mode on that file (`chmod u+x` when only the owner's execute bit was removed). If the record itself lacks the owner's execute bit (left by an older version; for a guard set up with `specgit setup`, `chmod u+x` alone then reports `ownership_conflict`), first put that file back at its recorded mode (for example undo an earlier `chmod u+x` with `chmod u-x`), then run `specgit setup --hook-purpose guard` in the worktree that owns the guard (once the guard is in shared custody, in any worktree that uses it): it adds the owner's execute bit and records it in the same transaction. In a copied checkout that `specgit setup --claim-root` refused for this hook, repair the guard in the original checkout first as `specgit doctor` there describes, then copy the repository again. For a guard installed with `specgit guard --install`, `chmod u+x` on that file or `specgit guard --install` is enough. Nothing was changed.";
+
+impl HookSite<'_> {
+    fn finding(&self, message: &str, remedy: &str) -> Diagnostic {
+        Diagnostic::new(Code::EvidenceRejected, "git_guard", message, remedy)
+    }
+
+    fn describe(&self) -> String {
+        format!("Git {} hook {}", self.stage, self.path.display())
+    }
+
+    /// The remedy prefix every finding shares: where the repair is made.
+    fn repair_in(&self) -> String {
+        format!(
+            "Repair the {} in the worktree {} that owns the guard; a worktree that only borrows the guard cannot repair it.",
+            self.describe(),
+            self.owner.display()
+        )
+    }
+
+    /// The first line is not one Git can run the guard through.
+    fn shebang(&self, problem: &str) -> Diagnostic {
+        self.finding(
+            &format!("The existing {} {problem}", self.describe()),
+            &format!(
+                "{} Nothing was changed. Restore the first line the guard generates (`#!/bin/sh`) in that hook, keeping the rest of its content, then rerun the command that reported this.",
+                self.repair_in()
+            ),
+        )
+    }
+
+    fn not_utf8(&self) -> Diagnostic {
+        self.finding(
+            &format!(
+                "The recorded {} is not valid UTF-8, so Git could not run its guard.",
+                self.describe()
+            ),
+            &format!(
+                "{} Nothing was changed. Restore the hook as the guard generated it (`#!/bin/sh` and the managed block), then rerun the command that reported this.",
+                self.repair_in()
+            ),
+        )
+    }
+
+    fn missing(&self) -> Diagnostic {
+        self.finding(
+            &format!(
+                "The recorded {} does not exist, so Git cannot run its guard.",
+                self.describe()
+            ),
+            &self.restore_block(),
+        )
+    }
+
+    /// The hook lacks the owner's execute bit, so Git skips it.
+    fn not_runnable(&self, snapshot: &Snapshot) -> Diagnostic {
+        let reason = if executable_only_by_others(snapshot) {
+            "is executable only by its group or other users, but Git run by the file owner checks only the owner's execute bit and will skip it, so the guard does not run"
+        } else {
+            "is not executable by its owner, so Git will skip it and the guard does not run"
+        };
+        self.finding(
+            &format!("The recorded {} {reason}.", self.describe()),
+            &format!("{} {OWNER_EXECUTE_REMEDY}", self.repair_in()),
+        )
+    }
+
+    fn restore_block(&self) -> String {
+        format!(
+            "{} Nothing was changed. Restore the managed block recorded for this hook exactly once (undo the edit that removed, changed or duplicated it) and keep a supported first line, then rerun the command that reported this.",
+            self.repair_in()
+        )
+    }
+
+    fn block_missing(&self) -> Diagnostic {
+        self.finding(
+            &format!(
+                "The recorded {} no longer contains its managed block exactly once, so its guard may not run.",
+                self.describe()
+            ),
+            &self.restore_block(),
+        )
+    }
+}
+
+/// The one evidence check for a guard hook that Git runs for its owner, shared
+/// by `setup --claim-root`, `setup` (borrowing a guard) and `doctor` (in the
+/// owner worktree and in a worktree that borrows the guard). The order is
+/// fixed: the first line must be a shell shebang the guard can wrap, then the
+/// owner's execute bit must be set, then the recorded block must be present
+/// exactly once. Reading only; no check is relaxed for any caller.
+fn hook_evidence(site: HookSite<'_>, snapshot: &Snapshot, block: &str) -> Result<(), Diagnostic> {
+    let Some(bytes) = snapshot.bytes.as_deref() else {
+        return Err(site.missing());
     };
-    Diagnostic::new(
-        Code::EvidenceRejected,
-        "git_guard",
-        &format!(
-            "The recorded Git {stage} hook {reason}: {}.",
-            path.display()
-        ),
-        OWNER_EXECUTE_REMEDY,
-    )
+    let Ok(script) = std::str::from_utf8(bytes) else {
+        return Err(site.not_utf8());
+    };
+    hook_shebang(site, script)?;
+    if !runnable_hook(snapshot) {
+        return Err(site.not_runnable(snapshot));
+    }
+    if !valid_block(site.stage, block) || script.matches(block).count() != 1 {
+        return Err(site.block_missing());
+    }
+    Ok(())
 }
 
 fn read_dependency(path: &Path) -> Result<Change, Diagnostic> {
@@ -1722,7 +1845,7 @@ fn read_dependency(path: &Path) -> Result<Change, Diagnostic> {
 /// the recorded root (an external hooks directory) is never re-anchored, and
 /// the moved path must be the hook Git now runs (`hook_root`), as the guard
 /// planner requires on the next refresh. A hook that Git could not execute is
-/// refused too, as is a hook whose first line is not a supported shell shebang (`hook_shebang`), as `health_plan` would report it. Besides the receipt rewrites,
+/// refused too, as is a hook whose first line is not a supported shell shebang, all through `hook_evidence`, which `health_plan` applies in the same order and reports the same way. Besides the receipt rewrites,
 /// the inspected hook files are returned as read dependencies for the caller to
 /// recheck before writing. A setup-guard hook whose history records no execute
 /// bit but which now has the owner's execute bit, with every other mode bit
@@ -1788,56 +1911,18 @@ pub(crate) fn rebased_receipts(
                 ));
             }
             let current_hook = Snapshot::read(&moved)?;
-            let present = current_hook.bytes.as_deref().is_some_and(|contents| {
-                valid_block(stage, &hook.block)
-                    && contents
-                        .windows(hook.block.len())
-                        .filter(|part| *part == hook.block.as_bytes())
-                        .count()
-                        == 1
-            });
-            if !present {
-                return Err(refuse(
-                    "A recorded Git hook no longer contains its managed block exactly once.",
-                ));
-            }
-            if !runnable_hook(&current_hook) {
-                return Err(Diagnostic::new(
-                    Code::OwnershipConflict,
-                    "git_guard",
-                    &format!(
-                        "The Git {stage} hook is not executable{}, so Git could not run its guard: {}.",
-                        if executable_only_by_others(&current_hook) {
-                            " by its owner (only its group or other users may execute it, and Git run by the file owner checks only the owner's execute bit)"
-                        } else {
-                            ""
-                        },
-                        moved.display()
-                    ),
-                    if executable_only_by_others(&current_hook) {
-                        "Nothing was changed. Git run by the hook's owner needs the owner's execute bit: restore the recorded mode of that file (`chmod u+x` when only the owner's execute bit was removed), then preview the claim again. If the history itself records the hook without the owner's execute bit (left by an older version), repair the guard in the original checkout first as `specgit doctor` there describes, then copy the repository again."
-                    } else {
-                        "Nothing was changed. Restore its execute permission (for example `chmod +x` on that file), then preview the claim again."
-                    },
-                ));
-            }
-            // Git runs the hook through its first line; `health_plan` judges the
-            // same way, and a hook another interpreter would run fails there.
-            let script = current_hook
-                .bytes
-                .as_deref()
-                .and_then(|contents| std::str::from_utf8(contents).ok());
-            if script.is_none_or(|script| hook_shebang(script).is_err()) {
-                return Err(Diagnostic::new(
-                    Code::OwnershipConflict,
-                    "git_guard",
-                    &format!(
-                        "The Git {stage} hook is not valid UTF-8 or does not start with a supported shell shebang, so Git could not run its guard: {}.",
-                        moved.display()
-                    ),
-                    "Nothing was changed. Restore the first line the guard generates (`#!/bin/sh`) in that hook, then preview the claim again.",
-                ));
-            }
+            // The same evidence check `doctor` and `setup` apply, in the same
+            // order (shebang, owner's execute bit, recorded block); the checkout
+            // being claimed is the worktree that owns the guard.
+            hook_evidence(
+                HookSite {
+                    owner: current,
+                    stage,
+                    path: &moved,
+                },
+                &current_hook,
+                &hook.block,
+            )?;
             dependencies.push(Change {
                 path: moved.clone(),
                 before: current_hook.clone(),
@@ -2465,45 +2550,20 @@ async fn setup_plan_inner(
                 .get(stage)
                 .ok_or_else(|| rejected("The guard owner inventory is incomplete."))?;
             let current = Snapshot::read(&hooks.join(stage))?;
-            let text = std::str::from_utf8(current.bytes.as_deref().unwrap_or_default())
-                .map_err(|_| rejected("The borrowed guard is not UTF-8."))?;
-            // The shebang is judged as `health_plan` judges it, so a guard that
-            // setup borrows is one that `doctor` here then accepts.
-            if expected.path != hooks.join(stage)
-                || !valid_block(stage, &expected.block)
-                || text.matches(&expected.block).count() != 1
-                || hook_shebang(text).is_err()
-            {
+            if expected.path != hooks.join(stage) {
                 return Err(rejected("The borrowed guard is changed or incomplete."));
             }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if current
-                    .permissions
-                    .as_ref()
-                    .is_none_or(|p| p.mode() & 0o100 == 0)
-                {
-                    let path = hooks.join(stage);
-                    let reason = if executable_only_by_others(&current) {
-                        "only its group or other users may execute it, but Git run by the file owner checks only the owner's execute bit and will skip it"
-                    } else {
-                        "its owner cannot execute it, so Git will skip it"
-                    };
-                    return Err(Diagnostic::new(
-                        Code::EvidenceRejected,
-                        "git_guard",
-                        &format!(
-                            "The borrowed guard is not executable. The Git {stage} hook {}: {reason}.",
-                            path.display()
-                        ),
-                        &format!(
-                            "Git run by the hook's owner needs the owner's execute bit. Restore the recorded mode of that file (`chmod u+x` when only the owner's execute bit was removed). If the guard owner's record itself lacks the owner's execute bit (left by an older version), repair the guard in the owning worktree {} as `specgit doctor` there describes. Nothing was changed.",
-                            owner_root.display()
-                        ),
-                    ));
-                }
-            }
+            // The evidence is judged as `doctor` judges it, so a guard that
+            // setup borrows is one that `doctor` here then accepts.
+            hook_evidence(
+                HookSite {
+                    owner: &owner_root,
+                    stage,
+                    path: &hooks.join(stage),
+                },
+                &current,
+                &expected.block,
+            )?;
             dependencies.push(Change {
                 path: hooks.join(stage),
                 before: current.clone(),

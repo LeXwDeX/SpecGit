@@ -1398,12 +1398,14 @@ transaction. Before writing it proves, against the re-anchored records, that:
 - a Git guard receipt lists exactly the `pre-commit` and `pre-push` hooks, and
   the independent and the setup guard receipt do not both exist;
 - every recorded Git guard hook, moved into this root, is the hook Git now
-  runs (the effective hooks path), still contains its recorded block and, on
-  Unix, is executable by its owner (the check `doctor` applies); a hook without
-  the owner's execute bit is refused with the hook named and the fix (`chmod +x`,
-  or `chmod u+x` when only its group or other users may execute it, as Git run
-  by the file owner checks only the owner's bit and skips such a hook), as is a hook
-  whose first line is not a supported shell shebang (restore `#!/bin/sh`);
+  runs (the effective hooks path) and passes the one hook evidence check that
+  `doctor` and `setup` apply, in a fixed order: a supported shell shebang
+  (restore `#!/bin/sh`), then on Unix the owner's execute bit (`chmod u+x`; Git
+  run by the file owner checks only the owner's bit and skips a hook only its
+  group or other users may execute), then the recorded block exactly once. The
+  first failing step is refused as `evidence_rejected` (exit 1), the same code,
+  message and remedy `doctor` reports for that hook; the remedy names the
+  checkout and the hook path;
 - on Unix, a setup guard hook whose transaction history records it without any
   execute bit (for example `0644`) but which now has the owner execute bit is
   accepted only when nothing else differs: the other mode bits, including the
@@ -1414,9 +1416,9 @@ transaction. Before writing it proves, against the re-anchored records, that:
   `--expect` confirms exactly that change; the apply re-records the observed mode
   in that hook's journal entry inside the same transaction, and `--rollback`
   restores the earlier record. The claim never changes a file's permissions, and
-  `permission_changes` is empty when none applies. A lost execute bit, a changed
-  read-only state, group or other write, special bit or any other
-  difference stays `ownership_conflict` with no write, and every other command
+  `permission_changes` is empty when none applies. A changed read-only state,
+  group or other write, special bit or any other mode difference stays
+  `ownership_conflict` with no write, and every other command
   (`init`, `setup`, `doctor`, `remove`) keeps its permission check;
 - a setup guard receipt and each of its hooks are provable from the re-anchored
   transaction history (the proof the next refresh demands), so a receipt whose
@@ -1774,23 +1776,29 @@ hook's owner, the usual case, only the owner's bit counts, so Git run by the
 owner skips a hook that only its group or other users may execute. A recorded
 hook therefore counts as runnable only when the owner's execute bit (`0100`) is
 set: `0644`, `0654`, `0645` and `0655` are not, `0744`, `0755` and `0775` are.
-`doctor` reports a recorded hook that is
-not runnable as an `unknown` guard check with an `error` diagnostic that names
-the hook and, for a group- or other-only execute bit, says Git run by the file
-owner will skip it. `doctor` in a linked worktree that borrows the guard of
-another worktree (it has no receipt of its own, and the shared hooks carry a
-guard block that a sibling worktree's guard record proves) judges the shared
-hook the same way (the shebang validation above, then the owner's execute bit)
-and reports the same diagnostic, including `evidence_rejected` for a shared hook
-whose shebang is not supported; its remedy adds that the repair is made in the
-worktree that owns the guard. Like any `unknown` check,
-this blocks `doctor --fix` in that worktree until the owner repairs the hook. A
-setup in a linked worktree that would borrow such a guard, and
-`setup --claim-root`, refuse it the same way. Doctor changes nothing and, in the
-worktree that holds the record, judges runnability before it proves ownership,
-so the remedy covers both causes; a borrowing worktree first needs the owner's
-record to identify the guard, so a shared hook that record no longer matches
-reports `ownership_conflict` instead. A hook changed after it was recorded (the
+One hook evidence check, with one fixed order, serves `setup --claim-root`,
+`setup` (when it borrows a guard) and `doctor`: a missing hook file, then the
+shebang validation above, then the owner's execute bit, then the recorded block
+exactly once. Every failure is an `evidence_rejected` diagnostic (operation
+`git_guard`, exit 1) whose message names the stage and the hook path and whose
+remedy names the worktree that owns the guard and the hook path, so the same
+damaged hook gets the same code, message and remedy from each entry. `doctor`
+reports it as an `unknown` guard check; for a group- or other-only execute bit
+the message says Git run by the file owner will skip the hook. `doctor` in a
+linked worktree that borrows the guard of another worktree (it has no receipt of
+its own, and the shared hooks carry a guard block that a sibling worktree's guard
+record proves) applies the same check to the shared hook, including when the
+hook file or its guard block is gone while a sibling's record still names it;
+the remedy states that the repair is made in the worktree that owns the guard.
+Like any `unknown` check, this blocks `doctor --fix` in that worktree until the
+owner repairs the hook. A setup in a linked worktree that would borrow such a
+guard, and `setup --claim-root`, refuse it the same way; a setup that refreshes
+the hooks it owns still adds a missing owner execute bit itself (below) and
+reports only the shebang finding. Doctor changes nothing and, in the worktree
+that holds the record, judges the evidence before it proves ownership, so the
+remedy covers both causes; a borrowing worktree first needs the owner's record
+to identify the guard, so a shared hook that still carries a guard block that
+record no longer matches reports `ownership_conflict` instead. A hook changed after it was recorded (the
 record holds the owner's execute bit) is repaired by restoring the recorded
 mode, for example `chmod u+x` when only the owner's execute bit was removed.
 A record that itself lacks the owner's execute bit (left by an earlier version)
