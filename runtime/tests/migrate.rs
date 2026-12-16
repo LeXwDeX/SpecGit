@@ -1370,3 +1370,67 @@ fn migration_creates_missing_guidance_with_the_umask_mode() {
         expected
     );
 }
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// Contract between the writer and the reader of the migration backup (issue
+/// 1012): the backup is the real one `migrate --apply` writes, not one built
+/// from the format, and the project is then copied to another directory and
+/// claimed there. The claim must keep the backup instead of refusing it as an
+/// unrecognized file that names the recorded root.
+#[test]
+fn a_real_migrate_backup_is_kept_when_the_copied_project_is_claimed() {
+    let (f, path) = fixture("github");
+    let p = preview(&f, &path, &[]);
+    let a = apply(&f, &path, &p, &[]);
+    assert_eq!(a["exit"], 0, "{a}");
+    let setup = f.run(&["setup", "--agent", "generic"]);
+    assert_eq!(setup["exit"], 0, "{}", setup["diagnostics"]);
+    let original_backup = PathBuf::from(a["evidence"]["backup"].as_str().unwrap());
+    let backup: Value = serde_json::from_slice(&fs::read(&original_backup).unwrap()).unwrap();
+    assert_eq!(backup["root"], json!(f.root), "{backup}");
+
+    let copy = f.root.parent().unwrap().join("copy");
+    copy_tree(&f.root, &copy);
+    let git_dir = PathBuf::from(git(&copy, &["rev-parse", "--absolute-git-dir"]));
+    let kept = git_dir
+        .join("specgit-v2/migration")
+        .join(original_backup.file_name().unwrap());
+    let bytes = fs::read(&kept).unwrap();
+    assert_eq!(bytes, fs::read(&original_backup).unwrap());
+    let claim = |args: &[&str]| {
+        let mut selected = vec!["setup", "--claim-root"];
+        selected.extend(args);
+        let out = f.command(&selected).current_dir(&copy).output().unwrap();
+        serde_json::from_slice::<Value>(&out.stdout)
+            .unwrap_or_else(|_| panic!("stdout={:?} stderr={:?}", out.stdout, out.stderr))
+    };
+
+    let dry = claim(&["--dry-run"]);
+    assert_eq!(dry["ok"], true, "{dry}");
+    let retained = dry["evidence"]["retained_migration_backups"]
+        .as_array()
+        .unwrap();
+    assert_eq!(retained.len(), 1, "{dry}");
+    assert_eq!(retained[0]["path"], json!(kept), "{dry}");
+    let sha = dry["evidence"]["preview_sha256"].as_str().unwrap();
+    let claimed = claim(&["--expect", sha]);
+    assert_eq!(claimed["ok"], true, "{claimed}");
+    assert_eq!(claimed["status"], "claimed", "{claimed}");
+    assert_eq!(
+        fs::read(&kept).unwrap(),
+        bytes,
+        "the backup is kept as found"
+    );
+}

@@ -1440,8 +1440,9 @@ fn a_claim_that_leaves_doctor_failing_is_rolled_back_with_the_receipt_intact() {
 /// A backup in the exact format `specgit migrate` writes before it retires v1
 /// assets (`migration/<preview_sha256>.json` with `version`, `root`, `git_dir`,
 /// `preview_sha256` and `entries[{path, sha256, base64, readonly}]`). It is
-/// built from that format rather than by running `migrate`, which needs a v1
-/// project with forge evidence that the initialized fixture does not have.
+/// built here only to damage it in controlled ways; that the claim keeps a
+/// backup `migrate` really wrote is covered by the contract test in
+/// `tests/migrate.rs`, which runs `migrate --apply` on a v1 project.
 /// `edit` may damage the document; the returned path is the file in the copy.
 fn write_migration_backup(pair: &Pair, name: &str, edit: impl FnOnce(&mut Value)) -> PathBuf {
     use base64::{Engine, engine::general_purpose::STANDARD};
@@ -1531,6 +1532,36 @@ fn a_migration_backup_naming_the_recorded_root_is_kept_and_the_claim_succeeds() 
     assert_eq!(fs::read(&backup).unwrap(), kept);
 }
 
+/// `migrate` writes `null` for an asset that was absent (no digest, no bytes) or
+/// whose permissions were not read, and may write no entries at all. Those are
+/// still its backups and are kept.
+#[test]
+fn a_migration_backup_with_absent_values_or_no_entries_is_kept() {
+    type Edit = fn(&mut Value);
+    let cases: Vec<(&str, &str, Edit)> = vec![
+        ("an entry records absent values", "absent", |backup| {
+            let entry = &mut backup["entries"][0];
+            entry["sha256"] = Value::Null;
+            entry["base64"] = Value::Null;
+            entry["readonly"] = Value::Null;
+        }),
+        ("the backup has no entries", "empty", |backup| {
+            backup["entries"] = json!([]);
+        }),
+    ];
+    for (what, seed, edit) in cases {
+        let pair = Pair::new();
+        let backup = write_migration_backup(&pair, &backup_name(seed), edit);
+        let report = pair.copy_run(&["setup", "--claim-root", "--dry-run"]);
+        assert_eq!(report["ok"], true, "{what}: {report}");
+        let retained = report["evidence"]["retained_migration_backups"]
+            .as_array()
+            .unwrap();
+        assert_eq!(retained.len(), 1, "{what}: {report}");
+        assert_eq!(retained[0]["path"], json!(backup), "{what}: {report}");
+    }
+}
+
 #[test]
 fn a_migration_backup_added_or_changed_after_the_preview_invalidates_it() {
     let pair = Pair::new();
@@ -1611,6 +1642,29 @@ fn a_migration_file_that_is_not_an_authentic_backup_still_blocks_the_claim() {
         }),
         ("entries are not a list", "e", |backup| {
             backup["entries"] = json!("none");
+        }),
+        ("an entry is not a record", "f", |backup| {
+            backup["entries"] = json!(["none"]);
+        }),
+        ("an entry lacks a field", "g", |backup| {
+            backup["entries"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("readonly");
+        }),
+        ("git_dir is missing", "h", |backup| {
+            backup.as_object_mut().unwrap().remove("git_dir");
+        }),
+        ("the backup is a positional list", "i", |backup| {
+            let fields = ["version", "root", "git_dir", "preview_sha256", "entries"];
+            let positional: Vec<Value> = fields.iter().map(|key| backup[key].clone()).collect();
+            *backup = Value::Array(positional);
+        }),
+        ("an entry is a positional list", "j", |backup| {
+            let entry = backup["entries"][0].clone();
+            let fields = ["path", "sha256", "base64", "readonly"];
+            let positional: Vec<Value> = fields.iter().map(|key| entry[key].clone()).collect();
+            backup["entries"] = json!([positional]);
         }),
     ];
     for (what, seed, edit) in cases {

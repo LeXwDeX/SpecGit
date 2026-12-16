@@ -4,7 +4,7 @@ use crate::{
     config::{self, Declaration},
     diagnostic::{Code, Diagnostic},
     guidance,
-    migration_assets::Inventory,
+    migration_assets::{Inventory, backup},
     migration_remote,
     probe::{self, ForgeRead},
     process::Process,
@@ -461,19 +461,26 @@ async fn execute(options: Options, process: Process, cwd: &Path) -> Result<Repor
         ));
     }
     // Save the complete bounded inventory, including preserved drafts/policy, before retiring anything.
-    let archive = json!({"version":2,"root":root,"git_dir":git_dir,"preview_sha256":fingerprint,"entries":inventory.snapshots.iter().map(|(path,s)|json!({"path":path,"sha256":s.digest(),"base64":s.bytes.as_deref().map(|b|STANDARD.encode(b)),"readonly":s.permissions.as_ref().map(|p|p.readonly())})).collect::<Vec<_>>()});
-    let archive_path = private
-        .join("migration")
-        .join(format!("{fingerprint}.json"));
+    let archive = backup::Archive {
+        version: backup::VERSION,
+        root: root.clone(),
+        git_dir: git_dir.clone(),
+        preview_sha256: fingerprint.clone(),
+        entries: inventory
+            .snapshots
+            .iter()
+            .map(|(path, s)| backup::Entry {
+                path: path.clone(),
+                sha256: s.digest(),
+                base64: s.bytes.as_deref().map(|b| STANDARD.encode(b)),
+                readonly: s.permissions.as_ref().map(|p| p.readonly()),
+            })
+            .collect(),
+    };
+    let archive_path = backup::path(&private, &fingerprint);
     changes.insert(
         0,
-        Change::new(
-            archive_path.clone(),
-            Some(
-                serde_json::to_vec(&archive)
-                    .map_err(|_| Diagnostic::input("Cannot encode migration backup."))?,
-            ),
-        )?,
+        Change::new(archive_path.clone(), Some(backup::encode(&archive)?))?,
     );
     let applied = store.apply_checked(changes, |_| {
         if process.cancellation.is_cancelled() {
