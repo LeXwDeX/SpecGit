@@ -1760,8 +1760,10 @@ the hook and, for a group- or other-only execute bit, says Git run by the file
 owner will skip it. `doctor` in a linked worktree that borrows the guard of
 another worktree (it has no receipt of its own, and the shared hooks carry a
 guard block that a sibling worktree's guard record proves) judges the shared
-hook the same way and reports the same diagnostic; its remedy adds that the
-repair is made in the worktree that owns the guard. Like any `unknown` check,
+hook the same way (the shebang validation above, then the owner's execute bit)
+and reports the same diagnostic, including `evidence_rejected` for a shared hook
+whose shebang is not supported; its remedy adds that the repair is made in the
+worktree that owns the guard. Like any `unknown` check,
 this blocks `doctor --fix` in that worktree until the owner repairs the hook. A
 setup in a linked worktree that would borrow such a guard, and
 `setup --claim-root`, refuse it the same way. Doctor changes nothing and, in the

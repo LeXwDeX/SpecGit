@@ -1568,6 +1568,94 @@ fn doctor_in_a_borrowing_worktree_reports_a_shared_hook_git_would_skip() {
     }
 }
 
+/// A shared hook whose shebang Git cannot use is reported by `doctor` in a
+/// borrowing worktree as the owner's `doctor` reports it: the same unknown
+/// finding and exit code, a remedy pointing at the owner's worktree, and no write.
+#[cfg(unix)]
+#[test]
+fn doctor_in_a_borrowing_worktree_reports_a_shared_hook_with_an_unsupported_shebang() {
+    for (shebang, first) in [
+        ("#!/usr/bin/python3", "pre-commit"),
+        ("#!/usr/bin/env node", "pre-push"),
+        ("", "pre-commit"),
+    ] {
+        let (f, _parent, sibling) = owner_with_borrower(0o755);
+        let healthy = doctor_guard(&f, &sibling);
+        let path = f.root.join(".git/hooks").join(first);
+        let script = fs::read_to_string(&path).unwrap();
+        let body = script.split_once('\n').unwrap().1;
+        let edited = if shebang.is_empty() {
+            body.to_string()
+        } else {
+            format!("{shebang}\n{body}")
+        };
+        fs::write(&path, &edited).unwrap();
+        let before = write_snapshot(&f.root);
+        let owner = run_in(&f, &f.root, &["doctor", "--offline"]);
+        let borrower = run_in(&f, &sibling, &["doctor", "--offline"]);
+        assert_eq!(write_snapshot(&f.root), before, "{shebang}: doctor wrote");
+        assert_eq!(owner["exit"], 1, "{shebang}: {owner}");
+        assert_eq!(borrower["exit"], owner["exit"], "{shebang}: {borrower}");
+        let owner = guard_health(&owner);
+        let borrower = guard_health(&borrower);
+        assert_eq!(owner["diagnostic"]["code"], "evidence_rejected", "{owner}");
+        assert_eq!(borrower["status"], "unknown", "{shebang}: {borrower}");
+        let diagnostic = &borrower["diagnostic"];
+        assert_eq!(
+            diagnostic["code"], "evidence_rejected",
+            "{shebang}: {borrower}"
+        );
+        assert_eq!(
+            diagnostic["message"], owner["diagnostic"]["message"],
+            "{shebang}: the borrower names what the owner names"
+        );
+        let remedy = diagnostic["remedy"].as_str().unwrap();
+        assert!(
+            remedy.contains(f.root.to_str().unwrap()),
+            "{shebang}: the remedy names the owner's worktree: {remedy}"
+        );
+        assert!(
+            !owner["diagnostic"]["remedy"]
+                .as_str()
+                .unwrap()
+                .contains("borrows"),
+            "{owner}"
+        );
+        // With the shebang back, the borrower is as healthy as before.
+        fs::write(&path, &script).unwrap();
+        assert_eq!(doctor_guard(&f, &sibling), healthy, "{shebang}");
+    }
+}
+
+/// A hook that fails both checks is reported for its shebang first, as the
+/// owner's `doctor` does.
+#[cfg(unix)]
+#[test]
+fn doctor_in_a_borrowing_worktree_checks_the_shebang_before_the_execute_bit() {
+    let (f, _parent, sibling) = owner_with_borrower(0o644);
+    let path = f.root.join(".git/hooks/pre-commit");
+    let script = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        format!("#!/usr/bin/python3\n{}", script.split_once('\n').unwrap().1),
+    )
+    .unwrap();
+    let owner = doctor_guard(&f, &f.root);
+    let borrower = doctor_guard(&f, &sibling);
+    assert_eq!(borrower["status"], "unknown", "{borrower}");
+    assert_eq!(
+        borrower["diagnostic"]["message"], owner["diagnostic"]["message"],
+        "{borrower} / {owner}"
+    );
+    assert!(
+        borrower["diagnostic"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not a supported shell script"),
+        "{borrower}"
+    );
+}
+
 /// A borrower whose other shared hook no longer matches the owner's record still
 /// reports `ownership_conflict`, even when the first hook is not runnable.
 #[cfg(unix)]
