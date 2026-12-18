@@ -48,9 +48,11 @@ export function checkDocumentation(root, files) {
       else if (wiki) link = `/docs/wiki/${wiki[1] || 'Home'}`;
       else if (/^[a-z][a-z\d+.-]*:/i.test(link) || link.startsWith('//')) continue;
       const [pathname, fragment] = link.split('#');
-      // Change fragments are copied into CHANGELOG.md, so their links resolve from the root.
-      const base = /^changes\/[1-9]\d*\.md$/.test(file) ? '' : path.dirname(file);
-      let target = pathname ? (pathname.startsWith('/') ? pathname.slice(1) : path.join(base, pathname)) : file;
+      // Change fragments are copied into CHANGELOG.md, so their links resolve from the root
+      // and anchor-only links point at the changelog they are merged into.
+      const fragmentFile = /^changes\/[1-9]\d*\.md$/.test(file);
+      const base = fragmentFile ? '' : path.dirname(file);
+      let target = pathname ? (pathname.startsWith('/') ? pathname.slice(1) : path.join(base, pathname)) : (fragmentFile ? 'CHANGELOG.md' : file);
       target = decodeURIComponent(target);
       if (!repository && (file.startsWith('docs/wiki/') || wiki) && !path.extname(target)) target += '.md';
       const absolute = path.resolve(root, target);
@@ -81,8 +83,15 @@ export function checkStableEntry(guidance, entries) {
   assert(entries.some(entry => block === `${start}\n## SpecGit 2\n\n${entry.trim()}\n${end}`), 'AGENTS must contain an exact supported local Skill entry');
 }
 
+// Index entries deleted from the working tree (such as fragments a release bump consumed
+// before the deletions are staged) are not documents to check.
+export function repositoryFiles(root) {
+  return [...new Set(execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean))]
+    .filter(file => existsSync(path.join(root, file)));
+}
+
 export function checkRepositoryDocumentation(root) {
-  const files = [...new Set(execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean))];
+  const files = repositoryFiles(root);
   const count = checkDocumentation(root, files);
   const read = file => readFileSync(path.join(root, file), 'utf8');
   const version = JSON.parse(read('package.json')).version;
