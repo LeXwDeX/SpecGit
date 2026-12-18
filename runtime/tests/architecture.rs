@@ -326,16 +326,20 @@ fn host_violations(component: &str, relative: &Path, syntax: &syn::File) -> Vec<
 // AGENTS.md and docs/architecture.md "Maintenance and checks": external
 // commands start only through process::Request. Only the process component
 // may name a command builder or its platform extension traits.
-const PROCESS_LAUNCHERS: [&[&str]; 4] = [
+const PROCESS_LAUNCHERS: [&[&str]; 5] = [
     &["std", "process", "Command"],
     &["tokio", "process", "Command"],
     &["std", "os", "unix", "process", "CommandExt"],
+    // The Unix prelude re-exports CommandExt.
+    &["std", "os", "unix", "prelude", "CommandExt"],
     &["std", "os", "windows", "process", "CommandExt"],
 ];
 
 #[derive(Default)]
 struct ProcessLaunches {
-    aliases: BTreeMap<String, Vec<String>>,
+    // Imports are collected without scopes, so one local name can bind several
+    // targets in different modules or blocks; keep every candidate.
+    aliases: BTreeMap<String, Vec<Vec<String>>>,
     paths: Vec<Vec<String>>,
     globs: Vec<Vec<String>>,
 }
@@ -351,7 +355,7 @@ impl ProcessLaunches {
             let local =
                 local.map_or_else(|| target.last().cloned(), |local| Some(local.to_string()));
             if let Some(local) = local {
-                self.aliases.insert(local, target.clone());
+                self.aliases.entry(local).or_default().push(target.clone());
             }
             self.paths.push(target);
         };
@@ -386,7 +390,12 @@ impl ProcessLaunches {
             let TokenTree::Ident(root) = token else {
                 continue;
             };
-            if index >= 2 && separator(index - 2) {
+            // Skip continuation segments of a path, but not a root after a
+            // leading `::` such as `::std::process::Command`.
+            if index >= 3
+                && separator(index - 2)
+                && matches!(tokens.get(index - 3), Some(TokenTree::Ident(_)))
+            {
                 continue;
             }
             let mut segments = vec![root.to_string()];
@@ -401,15 +410,32 @@ impl ProcessLaunches {
             self.paths.push(segments);
         }
     }
-    fn resolve(&self, path: &[String]) -> Vec<String> {
-        let mut resolved = path.to_vec();
+    fn resolve(&self, path: &[String]) -> Vec<Vec<String>> {
+        let mut resolved = vec![path.to_vec()];
+        let mut frontier = resolved.clone();
         // Imports may chain (`use std::process as p; use p::Command;`); each
-        // step expands one alias, so the alias count bounds the expansion.
-        for _ in 0..=self.aliases.len() {
-            let Some(target) = resolved.first().and_then(|root| self.aliases.get(root)) else {
+        // step expands one alias, so the binding count bounds the depth. The
+        // bound also stops self-referential imports such as `use anyhow::anyhow;`.
+        let bindings: usize = self.aliases.values().map(Vec::len).sum();
+        for _ in 0..=bindings {
+            if frontier.is_empty() {
                 break;
-            };
-            resolved = target.iter().chain(&resolved[1..]).cloned().collect();
+            }
+            let mut next = Vec::new();
+            for current in &frontier {
+                let Some(targets) = current.first().and_then(|root| self.aliases.get(root)) else {
+                    continue;
+                };
+                for target in targets {
+                    let expanded: Vec<String> =
+                        target.iter().chain(&current[1..]).cloned().collect();
+                    if !resolved.contains(&expanded) {
+                        resolved.push(expanded.clone());
+                        next.push(expanded);
+                    }
+                }
+            }
+            frontier = next;
         }
         resolved
     }
@@ -418,8 +444,7 @@ impl ProcessLaunches {
             path.len() >= prefix.len() && path.iter().zip(prefix).all(|(a, b)| a == b)
         };
         let mut found = BTreeSet::new();
-        for path in &self.paths {
-            let path = self.resolve(path);
+        for path in self.paths.iter().flat_map(|path| self.resolve(path)) {
             if PROCESS_LAUNCHERS
                 .iter()
                 .any(|launcher| starts_with(&path, launcher))
@@ -427,8 +452,7 @@ impl ProcessLaunches {
                 found.insert(path.join("::"));
             }
         }
-        for glob in &self.globs {
-            let glob = self.resolve(glob);
+        for glob in self.globs.iter().flat_map(|glob| self.resolve(glob)) {
             if PROCESS_LAUNCHERS.iter().any(|launcher| {
                 glob.len() < launcher.len() && glob.iter().zip(*launcher).all(|(a, b)| a == b)
             }) {
@@ -973,7 +997,27 @@ fn process_launch_scanner_resolves_imports_aliases_and_macros() {
             "#[cfg(windows)] use std::os::windows::process::CommandExt as _;",
             "std::os::windows::process::CommandExt",
         ),
+        (
+            r#"use anyhow::anyhow; fn f() { std::process::Command::new("git"); }"#,
+            "std::process::Command::new",
+        ),
         ("use std::process::*;", "std::process::*"),
+        (
+            r#"fn f() { json!({"child": ::std::process::Command::new("git")}); }"#,
+            "std::process::Command::new",
+        ),
+        (
+            "use std::os::unix::prelude::CommandExt;",
+            "std::os::unix::prelude::CommandExt",
+        ),
+        (
+            "use std::os::unix::prelude::*;",
+            "std::os::unix::prelude::*",
+        ),
+        (
+            r#"mod a { use std::process; fn f() { process::Command::new("git"); } } mod b { use crate::process; }"#,
+            "std::process::Command::new",
+        ),
     ] {
         assert!(
             launches(source).contains(expected),
