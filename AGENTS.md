@@ -56,7 +56,7 @@ Windows 用户需自行安装 WSL，在 WSL 内使用 Linux x64 发行包。
 
 ### 进程、资产与权限
 
-- 外部命令通过 `process::Request` 使用绝对可执行路径、明确工作目录和 argv 参数数组。
+- 外部命令通过 `process::Request` 使用绝对可执行路径、明确工作目录和 argv 参数数组，由 `runtime/tests/architecture.rs` 校验。
   不把远端正文或用户输入拼进 shell 命令。
   保留输入、输出和时间上限；超限、超时或取消后回收所拥有的进程树。
 - 本地集成只写所属项目资产和 Git 元数据中的状态。

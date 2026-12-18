@@ -323,6 +323,166 @@ fn host_violations(component: &str, relative: &Path, syntax: &syn::File) -> Vec<
         .collect()
 }
 
+// AGENTS.md and docs/architecture.md "Maintenance and checks": external
+// commands start only through process::Request. Only the process component
+// may name a command builder or its platform extension traits.
+const PROCESS_LAUNCHERS: [&[&str]; 4] = [
+    &["std", "process", "Command"],
+    &["tokio", "process", "Command"],
+    &["std", "os", "unix", "process", "CommandExt"],
+    &["std", "os", "windows", "process", "CommandExt"],
+];
+
+#[derive(Default)]
+struct ProcessLaunches {
+    aliases: BTreeMap<String, Vec<String>>,
+    paths: Vec<Vec<String>>,
+    globs: Vec<Vec<String>>,
+}
+impl ProcessLaunches {
+    fn import(&mut self, tree: &UseTree, prefix: &mut Vec<String>) {
+        let mut bind = |name: &syn::Ident, local: Option<&syn::Ident>| {
+            // `use std::process::{self}` binds the prefix under its last segment.
+            let target = if name == "self" {
+                prefix.clone()
+            } else {
+                prefix.iter().cloned().chain([name.to_string()]).collect()
+            };
+            let local =
+                local.map_or_else(|| target.last().cloned(), |local| Some(local.to_string()));
+            if let Some(local) = local {
+                self.aliases.insert(local, target.clone());
+            }
+            self.paths.push(target);
+        };
+        match tree {
+            UseTree::Path(path) => {
+                prefix.push(path.ident.to_string());
+                self.import(&path.tree, prefix);
+                prefix.pop();
+            }
+            UseTree::Group(group) => {
+                for item in &group.items {
+                    self.import(item, prefix);
+                }
+            }
+            UseTree::Name(name) => bind(&name.ident, None),
+            UseTree::Rename(name) => bind(&name.ident, Some(&name.rename)),
+            UseTree::Glob(_) => self.globs.push(prefix.clone()),
+        }
+    }
+    // syn leaves macro arguments opaque. Collect every `a::b` token path so
+    // json!, format!, etc. cannot hide a command builder.
+    fn tokens(&mut self, stream: TokenStream) {
+        let tokens: Vec<_> = stream.into_iter().collect();
+        let separator = |index: usize| {
+            matches!(tokens.get(index), Some(TokenTree::Punct(p)) if p.as_char() == ':')
+                && matches!(tokens.get(index + 1), Some(TokenTree::Punct(p)) if p.as_char() == ':')
+        };
+        for (index, token) in tokens.iter().enumerate() {
+            if let TokenTree::Group(group) = token {
+                self.tokens(group.stream());
+            }
+            let TokenTree::Ident(root) = token else {
+                continue;
+            };
+            if index >= 2 && separator(index - 2) {
+                continue;
+            }
+            let mut segments = vec![root.to_string()];
+            let mut cursor = index + 1;
+            while separator(cursor) {
+                let Some(TokenTree::Ident(segment)) = tokens.get(cursor + 2) else {
+                    break;
+                };
+                segments.push(segment.to_string());
+                cursor += 3;
+            }
+            self.paths.push(segments);
+        }
+    }
+    fn resolve(&self, path: &[String]) -> Vec<String> {
+        let mut resolved = path.to_vec();
+        // Imports may chain (`use std::process as p; use p::Command;`); each
+        // step expands one alias, so the alias count bounds the expansion.
+        for _ in 0..=self.aliases.len() {
+            let Some(target) = resolved.first().and_then(|root| self.aliases.get(root)) else {
+                break;
+            };
+            resolved = target.iter().chain(&resolved[1..]).cloned().collect();
+        }
+        resolved
+    }
+    fn found(&self) -> BTreeSet<String> {
+        let starts_with = |path: &[String], prefix: &[&str]| {
+            path.len() >= prefix.len() && path.iter().zip(prefix).all(|(a, b)| a == b)
+        };
+        let mut found = BTreeSet::new();
+        for path in &self.paths {
+            let path = self.resolve(path);
+            if PROCESS_LAUNCHERS
+                .iter()
+                .any(|launcher| starts_with(&path, launcher))
+            {
+                found.insert(path.join("::"));
+            }
+        }
+        for glob in &self.globs {
+            let glob = self.resolve(glob);
+            if PROCESS_LAUNCHERS.iter().any(|launcher| {
+                glob.len() < launcher.len() && glob.iter().zip(*launcher).all(|(a, b)| a == b)
+            }) {
+                found.insert(format!("{}::*", glob.join("::")));
+            }
+        }
+        found
+    }
+}
+impl<'ast> Visit<'ast> for ProcessLaunches {
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        if !unit_test_module(module) {
+            syn::visit::visit_item_mod(self, module);
+        }
+    }
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        self.paths.push(
+            path.segments
+                .iter()
+                .map(|segment| segment.ident.to_string())
+                .collect(),
+        );
+        syn::visit::visit_path(self, path);
+    }
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        self.import(&item.tree, &mut Vec::new());
+    }
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        self.tokens(node.tokens.clone());
+        syn::visit::visit_macro(self, node);
+    }
+}
+
+fn process_launches(syntax: &syn::File) -> BTreeSet<String> {
+    let mut launches = ProcessLaunches::default();
+    launches.visit_file(syntax);
+    launches.found()
+}
+
+fn process_launch_violations(component: &str, relative: &Path, syntax: &syn::File) -> Vec<String> {
+    if component == "process" {
+        return Vec::new();
+    }
+    process_launches(syntax)
+        .into_iter()
+        .map(|path| {
+            format!(
+                "{}: {component} names {path}; start external commands through process::Request",
+                relative.display()
+            )
+        })
+        .collect()
+}
+
 // Tool names that are also ordinary English words count as host tool
 // references only when marked up as code or quoted. "Read project-root" is
 // product prose; `Read` and `"Bash"` name host tools.
@@ -722,6 +882,128 @@ fn guidance_tool_scanner_ignores_prose_and_reports_marked_up_tool_names() {
     );
     assert_eq!(tool_name_mentions("TodoWrite"), vec!["TodoWrite"]);
     assert!(tool_name_mentions("Read/Write access and a Grep-like filter").is_empty());
+}
+
+#[test]
+fn external_commands_start_only_inside_the_process_component() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![];
+    source_files(&root, &mut files);
+    files.sort();
+    let mut violations = Vec::new();
+    let mut owned = BTreeSet::new();
+    for path in &files {
+        let relative = path.strip_prefix(&root).unwrap();
+        let owner = component(relative);
+        let source = fs::read_to_string(path).unwrap();
+        let syntax = syn::parse_file(&source).unwrap_or_else(|error| {
+            panic!(
+                "Parse every platform's runtime source {}: {error}",
+                path.display()
+            )
+        });
+        if owner == "process" {
+            owned.extend(process_launches(&syntax));
+        }
+        violations.extend(process_launch_violations(&owner, relative, &syntax));
+    }
+    // The scanner must still see the one real launch site; otherwise an empty
+    // violation list proves nothing.
+    assert!(
+        !owned.is_empty(),
+        "The process component no longer names a command builder; update PROCESS_LAUNCHERS"
+    );
+    assert!(
+        violations.is_empty(),
+        "External commands start only through process::Request; the process component owns every command builder (docs/architecture.md \"Maintenance and checks\").\n{}",
+        violations.join("\n")
+    );
+    println!("Verified process launch boundary in {} files", files.len());
+}
+
+#[test]
+fn process_launch_scanner_resolves_imports_aliases_and_macros() {
+    let launches = |source: &str| process_launches(&syn::parse_file(source).unwrap());
+    for (source, expected) in [
+        (
+            r#"fn f() { std::process::Command::new("git"); }"#,
+            "std::process::Command::new",
+        ),
+        (
+            r#"fn f() { ::tokio::process::Command::new("git"); }"#,
+            "tokio::process::Command::new",
+        ),
+        (
+            "use std::process::{Command, Stdio};",
+            "std::process::Command",
+        ),
+        (
+            "use tokio::process::{Child, Command};",
+            "tokio::process::Command",
+        ),
+        (
+            r#"use std::process; fn f() { process::Command::new("git"); }"#,
+            "std::process::Command::new",
+        ),
+        (
+            r#"use std::process::{self as host}; fn f() { host::Command::new("git"); }"#,
+            "std::process::Command::new",
+        ),
+        (
+            r#"use std::process::Command as Launcher; fn f() { Launcher::new("git"); }"#,
+            "std::process::Command::new",
+        ),
+        (
+            "use tokio::process as child; use child::Command;",
+            "tokio::process::Command",
+        ),
+        (
+            r#"fn f() { json!({"child": std::process::Command::new("git")}); }"#,
+            "std::process::Command::new",
+        ),
+        (
+            r#"use tokio::{process}; fn f() { format!("{:?}", process::Command::new("git")); }"#,
+            "tokio::process::Command::new",
+        ),
+        (
+            "#[cfg(unix)] use std::os::unix::process::CommandExt;",
+            "std::os::unix::process::CommandExt",
+        ),
+        (
+            "#[cfg(windows)] use std::os::windows::process::CommandExt as _;",
+            "std::os::windows::process::CommandExt",
+        ),
+        ("use std::process::*;", "std::process::*"),
+    ] {
+        assert!(
+            launches(source).contains(expected),
+            "{source} must report {expected}: {:?}",
+            launches(source)
+        );
+    }
+    for source in [
+        "use std::process::{self, Stdio}; fn f() { process::exit(1); std::process::id(); Stdio::null(); }",
+        r#"use clap::Command; fn f() { Command::new("specgit"); }"#,
+        r#"use crate::process::{Process, Request}; const TEXT: &str = "std::process::Command";"#,
+        "/// std::process::Command in documentation is prose.\nfn f() {}",
+        r#"#[cfg(test)] mod tests { use std::process::Command; fn f() { Command::new("git"); } }"#,
+    ] {
+        assert!(
+            launches(source).is_empty(),
+            "{source}: {:?}",
+            launches(source)
+        );
+    }
+    let fixture = syn::parse_file("use tokio::process::Command;").unwrap();
+    let relative = Path::new("fixture.rs");
+    assert!(process_launch_violations("process", relative, &fixture).is_empty());
+    assert_eq!(
+        process_launch_violations("project", relative, &fixture),
+        vec![
+            "fixture.rs: project names tokio::process::Command; start external commands through process::Request"
+                .to_owned()
+        ]
+    );
 }
 
 #[test]
