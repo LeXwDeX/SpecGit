@@ -30,6 +30,11 @@ export const changelogFile = 'CHANGELOG.md';
 export const versionFiles = [...new Set([...versionSources.map(source => source.file), changelogFile])].sort();
 
 export const isStableVersion = value => /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(value);
+// Negative when a is lower than b, zero when equal, positive when higher.
+const compareVersions = (a, b) => {
+  const [left, right] = [a, b].map(value => value.split('.').map(Number));
+  return left.map((part, index) => part - right[index]).find(difference => difference !== 0) ?? 0;
+};
 
 function locate(text, source) {
   const matches = [...text.matchAll(new RegExp(source.pattern.source, 'gdm'))];
@@ -107,7 +112,11 @@ export function planVersionBump(root, version) {
   for (const source of versionSources) {
     try {
       const text = next.get(source.file) ?? read(source.file);
-      const { start, end } = locate(text, source);
+      const { version: current, start, end } = locate(text, source);
+      // A lower version would release behind an existing section or reuse a published one.
+      if (source.file === referenceSource && compareVersions(version, current) < 0) {
+        failures.push(`${referenceSource}: ${version} is lower than the current version ${current}`);
+      }
       next.set(source.file, text.slice(0, start) + version + text.slice(end));
     } catch (error) {
       failures.push(error.code === 'ENOENT' ? `${source.file}: missing file` : error.message);

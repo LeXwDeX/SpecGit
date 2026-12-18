@@ -15,6 +15,9 @@ const entry = '- Test entry released by the version bump.';
 // Files that may still name the previous version after a bump. Any other file that
 // does must be added to version-sources.mjs (or here, if the mention is historical).
 const historicalMentions = new Set(['CHANGELOG.md']);
+// Lockfiles also pin dependency versions that can equal the product version (Cargo.lock
+// holds 3.0.10, 3.1.0, 3.27.0, ...). The specgit-runtime lock entry is checked line by line below.
+const lockfiles = new Set(['runtime/Cargo.lock', 'pnpm-lock.yaml']);
 
 // A copy of the working tree, so the real bump entry point runs against real files.
 function repositoryCopy(t) {
@@ -50,7 +53,7 @@ test('bump rewrites exactly the listed files and releases the Unreleased entries
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(changedFiles(before, root), versionFiles);
   const previous = new RegExp(`(?<![\\d.])${currentVersion.replaceAll('.', '\\.')}(?!\\.?\\d)`);
-  assert.deepEqual(trackedFiles.filter(file => !historicalMentions.has(file) && previous.test(readFileSync(path.join(root, file), 'utf8'))), [],
+  assert.deepEqual(trackedFiles.filter(file => !historicalMentions.has(file) && !lockfiles.has(file) && previous.test(readFileSync(path.join(root, file), 'utf8'))), [],
     `files still naming ${currentVersion} are missing from version-sources.mjs`);
   for (const source of readVersionSources(root)) assert.equal(source.version, '9.9.9', `${source.file}: ${source.label}`);
   assert.equal(checkVersionSources(root), '9.9.9');
@@ -98,7 +101,7 @@ test('a location that does not match, a bad version or an empty release writes n
     writeFileSync(file, original);
   }
   const before = snapshot(root);
-  for (const version of ['9.9', '09.9.9', '9.9.9-rc.1', 'v9.9.9']) {
+  for (const version of ['9.9', '09.9.9', '9.9.9-rc.1', 'v9.9.9', '0.0.1']) {
     assert.equal(bump(root, version).status, 1, version);
   }
   writeFileSync(path.join(root, 'CHANGELOG.md'), before.get('CHANGELOG.md').replace(`${entry}\n`, ''));
