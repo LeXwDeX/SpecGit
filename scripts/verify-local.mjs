@@ -42,10 +42,15 @@ runs only when ${windowsTarget} is installed for that toolchain; otherwise it
 is skipped with a notice. Install it once with:
   rustup target add ${windowsTarget}`;
 
+// Ready only when every declared dependency is installed at its exact pinned version;
+// a range or a mismatch (for example after a lockfile bump) re-runs the install.
 function dependenciesReady() {
   const workspace = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
-  const names = Object.keys({ ...workspace.dependencies, ...workspace.devDependencies });
-  return names.every(name => existsSync(path.join(root, 'node_modules', name, 'package.json')));
+  const declared = Object.entries({ ...workspace.dependencies, ...workspace.devDependencies });
+  return declared.every(([name, version]) => {
+    const manifest = path.join(root, 'node_modules', name, 'package.json');
+    return existsSync(manifest) && JSON.parse(readFileSync(manifest, 'utf8')).version === version;
+  });
 }
 
 function windowsTargetInstalled() {
@@ -66,7 +71,7 @@ export function plan({ quick = false, tests = [] }, environment) {
     for (const name of tests) cargo(`cargo test --test ${name}`, namedTestArgs(name));
     return steps;
   }
-  if (quick && environment.dependenciesReady) steps.push({ name: 'pnpm install', skip: 'node_modules already provides every locked dependency.' });
+  if (quick && environment.dependenciesReady) steps.push({ name: 'pnpm install', skip: 'node_modules already provides every dependency at its pinned version.' });
   else steps.push({ name: 'pnpm install', cwd: root, executable: 'pnpm', args: ['install', '--frozen-lockfile', '--ignore-scripts'] });
   const nodeTests = readdirSync(path.join(root, 'scripts', 'tests')).filter(name => name.endsWith('.test.mjs')).sort()
     .map(name => `scripts/tests/${name}`);
@@ -102,9 +107,15 @@ export function main(args, write = line => process.stdout.write(line + '\n')) {
     windowsTargetInstalled: tests.length && !values.quick ? false : windowsTargetInstalled(),
   });
   const began = Date.now();
+  const skipped = [];
   for (const [index, step] of steps.entries()) {
     const label = `[${index + 1}/${steps.length}] ${step.name}`;
-    if ('skip' in step) { write(`${label}: skipped: ${step.skip}`); continue; }
+    if ('skip' in step) {
+      write(`${label}: skipped: ${step.skip}`);
+      // A ready install is not a check; any other skip leaves a check unrun and is named in the summary.
+      if (step.name !== 'pnpm install') skipped.push(step.name);
+      continue;
+    }
     const shown = step.executable === process.execPath ? 'node' : step.executable;
     write(`${label}: ${shown} ${step.args.join(' ')}  (cwd: ${path.relative(root, step.cwd) || '.'})`);
     const start = Date.now();
@@ -117,7 +128,9 @@ export function main(args, write = line => process.stdout.write(line + '\n')) {
     }
     write(`${label}: ok in ${elapsed}`);
   }
-  write(`verify: all steps passed in ${seconds(Date.now() - began)}`);
+  const elapsed = seconds(Date.now() - began);
+  if (skipped.length) write(`verify: steps run passed in ${elapsed}; SKIPPED: ${skipped.join(', ')}`);
+  else write(`verify: all steps passed in ${elapsed}`);
   return 0;
 }
 
