@@ -325,14 +325,71 @@ fn host_violations(component: &str, relative: &Path, syntax: &syn::File) -> Vec<
 
 // AGENTS.md and docs/architecture.md "Maintenance and checks": external
 // commands start only through process::Request. Only the process component
-// may name a command builder or its platform extension traits.
-const PROCESS_LAUNCHERS: [&[&str]; 5] = [
+// may name a command builder, its platform extension traits, or the raw
+// spawn/exec calls of the platform crates the runtime already depends on.
+const PROCESS_LAUNCHERS: &[&[&str]] = &[
     &["std", "process", "Command"],
     &["tokio", "process", "Command"],
     &["std", "os", "unix", "process", "CommandExt"],
     // The Unix prelude re-exports CommandExt.
     &["std", "os", "unix", "prelude", "CommandExt"],
     &["std", "os", "windows", "process", "CommandExt"],
+    &["libc", "fork"],
+    &["libc", "vfork"],
+    &["libc", "execv"],
+    &["libc", "execve"],
+    &["libc", "execvp"],
+    &["libc", "execvpe"],
+    &["libc", "execl"],
+    &["libc", "execle"],
+    &["libc", "execlp"],
+    &["libc", "fexecve"],
+    &["libc", "posix_spawn"],
+    &["libc", "posix_spawnp"],
+    &["libc", "system"],
+    &["libc", "popen"],
+    &[
+        "windows_sys",
+        "Win32",
+        "System",
+        "Threading",
+        "CreateProcessA",
+    ],
+    &[
+        "windows_sys",
+        "Win32",
+        "System",
+        "Threading",
+        "CreateProcessW",
+    ],
+    &[
+        "windows_sys",
+        "Win32",
+        "System",
+        "Threading",
+        "CreateProcessAsUserA",
+    ],
+    &[
+        "windows_sys",
+        "Win32",
+        "System",
+        "Threading",
+        "CreateProcessAsUserW",
+    ],
+    &[
+        "windows_sys",
+        "Win32",
+        "System",
+        "Threading",
+        "CreateProcessWithLogonW",
+    ],
+    &[
+        "windows_sys",
+        "Win32",
+        "System",
+        "Threading",
+        "CreateProcessWithTokenW",
+    ],
 ];
 
 #[derive(Default)]
@@ -391,10 +448,11 @@ impl ProcessLaunches {
                 continue;
             };
             // Skip continuation segments of a path, but not a root after a
-            // leading `::` such as `::std::process::Command`.
+            // leading `::` such as `::std::process::Command`, including one
+            // that follows a keyword (`return ::std`, `&mut ::tokio`).
             if index >= 3
                 && separator(index - 2)
-                && matches!(tokens.get(index - 3), Some(TokenTree::Ident(_)))
+                && matches!(tokens.get(index - 3), Some(TokenTree::Ident(previous)) if path_segment(previous))
             {
                 continue;
             }
@@ -480,10 +538,27 @@ impl<'ast> Visit<'ast> for ProcessLaunches {
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
         self.import(&item.tree, &mut Vec::new());
     }
+    // `extern crate std as host;` binds `host` to the crate root.
+    fn visit_item_extern_crate(&mut self, item: &'ast syn::ItemExternCrate) {
+        if let Some((_, local)) = &item.rename {
+            self.aliases
+                .entry(local.to_string())
+                .or_default()
+                .push(vec![item.ident.to_string()]);
+        }
+    }
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
         self.tokens(node.tokens.clone());
         syn::visit::visit_macro(self, node);
     }
+}
+
+// An identifier before `::` continues a path unless it is a keyword other
+// than the path roots `crate`, `self`, `super`, and `Self`.
+fn path_segment(ident: &proc_macro2::Ident) -> bool {
+    let text = ident.to_string();
+    matches!(text.as_str(), "crate" | "self" | "super" | "Self")
+        || syn::parse_str::<syn::Ident>(&text).is_ok()
 }
 
 fn process_launches(syntax: &syn::File) -> BTreeSet<String> {
@@ -1017,6 +1092,27 @@ fn process_launch_scanner_resolves_imports_aliases_and_macros() {
         (
             r#"mod a { use std::process; fn f() { process::Command::new("git"); } } mod b { use crate::process; }"#,
             "std::process::Command::new",
+        ),
+        (
+            r#"fn f() { m!(return ::std::process::Command::new("git")); }"#,
+            "std::process::Command::new",
+        ),
+        (
+            "macro_rules! m { () => { fn f(c: &mut ::tokio::process::Command) {} } }",
+            "tokio::process::Command",
+        ),
+        (
+            r#"extern crate std as host; fn f() { host::process::Command::new("git"); }"#,
+            "std::process::Command::new",
+        ),
+        (
+            "fn f() { unsafe { libc::execvp(program, argv); } }",
+            "libc::execvp",
+        ),
+        ("use libc::{fork, waitpid};", "libc::fork"),
+        (
+            "use windows_sys::Win32::System::Threading::{CreateProcessW, WaitForSingleObject};",
+            "windows_sys::Win32::System::Threading::CreateProcessW",
         ),
     ] {
         assert!(

@@ -364,10 +364,11 @@ The architecture contract is finite. It requires an acyclic full-source
 dependency graph, zero layer violations, read-only forge access limited to
 `GET` and the fixed GraphQL queries named in `runtime/tests/architecture.rs`
 (closing references and review threads), command builders
-(`std::process::Command`, `tokio::process::Command`, `CommandExt`) named
-only in the `process` component, and passing public API compatibility
-checks. Release qualification must also pass on Linux x64 and macOS arm64.
-These checks do not claim that all technical debt is absent.
+(`std::process::Command`, `tokio::process::Command`, `CommandExt`) and raw
+`libc` spawn/exec or `windows_sys` `CreateProcess*` calls named only in
+the `process` component, and passing public API compatibility checks.
+Release qualification must also pass on Linux x64 and macOS arm64. These
+checks do not claim that all technical debt is absent.
 
 For documentation-only edits, review this page and run:
 
