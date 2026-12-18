@@ -123,11 +123,3 @@ PR 事件只运行 Linux 矩阵；main push、merge group、手动运行与 rele
 - 已是 ready 的 PR 需要重跑时，先 `gh pr ready <N> --undo`，再 `gh pr ready <N>`。
 - 交付完成以 `gh pr view <N> --json mergeStateStatus` 为准：只有 `CLEAN` 才算完成，或者只差人工评审。
   CI 通过或者没收到失败通知，都不算完成。
-
-
-
-<!-- specgit:project:v2:start -->
-## SpecGit 2
-
-Read project-root `.agents/skills/specgit-native/SKILL.md` before work; if missing, initialize with the shared `specgit init` CLI or restore an existing integration with `specgit setup` ([installation](https://github.com/LeXwDeX/SpecGit/blob/main/docs/agent-install.md)).
-<!-- specgit:project:v2:end -->
