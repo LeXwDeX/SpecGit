@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  clippyArgs, defaultClippyArgs, fmtArgs, namedTestArgs, plan, testArgs, windowsClippyArgs, windowsTarget,
+  clippyArgs, defaultClippyArgs, fmtArgs, namedTestArgs, plan, stepEnvironment, testArgs, windowsClippyArgs, windowsTarget,
 } from '../verify-local.mjs';
 
 // The local entry must lint with exactly the cargo arguments of the CI lint phase.
@@ -61,4 +61,9 @@ test('--test runs only the named suites alone and appends them to --quick', () =
   assert.deepEqual(namedTestArgs('hooks'), ['test', '--locked', '--features', 'test-fixtures', '--test', 'hooks']);
   const quick = cargoArgs(plan({ quick: true, tests: ['hooks'] }, ready));
   assert.deepEqual(quick, [fmtArgs, clippyArgs, defaultClippyArgs, windowsClippyArgs, namedTestArgs('hooks')]);
+});
+
+test('steps verify the source build, not an inherited installed binary', () => {
+  const env = stepEnvironment({ PATH: '/bin', SPECGIT_TEST_BINARY: '/installed/specgit' });
+  assert.deepEqual(env, { PATH: '/bin' });
 });

@@ -89,6 +89,14 @@ export function plan({ quick = false, tests = [] }, environment) {
 
 const seconds = ms => `${(ms / 1000).toFixed(1)}s`;
 
+// Like the CI source-tests phase, verify the source build: an inherited
+// SPECGIT_TEST_BINARY would point the Rust tests at a separately installed executable.
+export function stepEnvironment(environment = process.env) {
+  const env = { ...environment };
+  delete env.SPECGIT_TEST_BINARY;
+  return env;
+}
+
 /** @param {string[]} args @returns {number} exit code */
 export function main(args, write = line => process.stdout.write(line + '\n')) {
   let values;
@@ -108,6 +116,7 @@ export function main(args, write = line => process.stdout.write(line + '\n')) {
   });
   const began = Date.now();
   const skipped = [];
+  const env = stepEnvironment();
   for (const [index, step] of steps.entries()) {
     const label = `[${index + 1}/${steps.length}] ${step.name}`;
     if ('skip' in step) {
@@ -119,7 +128,7 @@ export function main(args, write = line => process.stdout.write(line + '\n')) {
     const shown = step.executable === process.execPath ? 'node' : step.executable;
     write(`${label}: ${shown} ${step.args.join(' ')}  (cwd: ${path.relative(root, step.cwd) || '.'})`);
     const start = Date.now();
-    const result = spawnSync(step.executable, step.args, { cwd: step.cwd, stdio: 'inherit' });
+    const result = spawnSync(step.executable, step.args, { cwd: step.cwd, env, stdio: 'inherit' });
     const elapsed = seconds(Date.now() - start);
     if (result.error || result.status !== 0) {
       const reason = result.error ? result.error.message : result.signal ? `signal ${result.signal}` : `exit ${result.status}`;
