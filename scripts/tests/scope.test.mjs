@@ -43,6 +43,11 @@ test('a site-only commit range skips the Rust build', () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+test('change fragments and their README use metadata while other changes/ paths need native tests', () => {
+  const fragments = classifyPaths(['changes/1071.md', 'changes/README.md', 'CHANGELOG.md']);
+  assert.deepEqual([fragments.build, fragments.metadata, fragments.dependencies], [false, true, false]);
+  for (const file of ['changes/0.md', 'changes/01.md', 'changes/1071.txt', 'changes/notes.md', 'changes/1/2.md', 'changes/../runtime/src/main.rs', 'changes//1.md', 'changes']) assert.equal(classifyPaths([file]).build, true, file);
+});
 test('native and private dependency changes request security checks', () => {
   for (const file of ['runtime/Cargo.toml', 'runtime/Cargo.lock', 'package.json', 'pnpm-lock.yaml']) assert.equal(classifyPaths([file]).dependencies, true, file);
 });

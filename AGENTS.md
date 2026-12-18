@@ -81,6 +81,8 @@ Windows 用户需自行安装 WSL，在 WSL 内使用 Linux x64 发行包。
 SpecGit 对通用项目强烈建议行为变更采用 TDD、PR 后跟进 Actions/CI，不把它们设为通用门禁。
 本仓库仍执行以下明确约定的验证和发布检查。
 
+用户可见的变更记录写在 `changes/<Issue号>.md`（见 [changes/README.md](changes/README.md)），不直接改 CHANGELOG.md；发版时由 `scripts/bump-version.mjs` 合并。
+
 README、Wiki、普通文档和手工项目指导采用[文档短路径](docs/ci-scope.md#documentation-short-path)：
 评审相关内容，并运行 `node scripts/ci-metadata-check.mjs`。
 仅在缺少依赖时运行 `pnpm install --frozen-lockfile --ignore-scripts`，不需要 Rust 重建。

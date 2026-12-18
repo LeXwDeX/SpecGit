@@ -23,6 +23,19 @@ test('checks repository and extensionless Wiki targets and real anchors', () => 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('change fragment links resolve from the repository root like CHANGELOG.md', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'specgit-docs-'));
+  try {
+    mkdirSync(path.join(root, 'changes'), { recursive: true });
+    writeFileSync(path.join(root, 'REFERENCE.md'), '# Claim\n');
+    writeFileSync(path.join(root, 'changes/12.md'), '- Change. See [claim](REFERENCE.md#claim). (#12)\n');
+    writeFileSync(path.join(root, 'changes/README.md'), '[Reference](../REFERENCE.md#claim)\n');
+    assert.equal(checkDocumentation(root, ['REFERENCE.md', 'changes/12.md', 'changes/README.md']), 3);
+    writeFileSync(path.join(root, 'changes/12.md'), '- Change. See [claim](../REFERENCE.md#claim). (#12)\n');
+    assert.throws(() => checkDocumentation(root, ['REFERENCE.md', 'changes/12.md']), /changes\/12\.md: missing target/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('heading anchors ignore fenced examples and preserve Unicode', () => {
   assert.deepEqual([...headingIds('# Real\n```md\n# Example\n```\n# 中文 `CLI`\n# Real\n')], ['real', '中文-cli', 'real-1']);
 });
