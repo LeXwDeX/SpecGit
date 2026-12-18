@@ -29,9 +29,10 @@ function repositoryCopy(t) {
 const snapshot = root => new Map(trackedFiles.map(file => [file, readFileSync(path.join(root, file), 'utf8')]));
 const changedFiles = (before, root) => trackedFiles.filter(file => readFileSync(path.join(root, file), 'utf8') !== before.get(file)).sort();
 const bump = (root, ...args) => spawnSync(process.execPath, [path.join(root, 'scripts/bump-version.mjs'), ...args], { cwd: root, encoding: 'utf8' });
+// Pending entries of the working tree are replaced, so the test owns the whole section.
 function addUnreleasedEntry(root) {
   const file = path.join(root, 'CHANGELOG.md');
-  writeFileSync(file, readFileSync(file, 'utf8').replace(/^# Unreleased\n/m, `# Unreleased\n\n${entry}\n`));
+  writeFileSync(file, readFileSync(file, 'utf8').replace(/^# Unreleased\n[\s\S]*?(?=^# )/m, `# Unreleased\n\n${entry}\n\n`));
 }
 function replaceVersion(root, source, version) {
   const file = path.join(root, source.file);
