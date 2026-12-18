@@ -90,18 +90,14 @@ README、Wiki、普通文档和手工项目指导采用[文档短路径](docs/ci
 产品修改使用 `runtime/rust-toolchain.toml` 固定的工具链，并运行：
 
 ```sh
-pnpm install --frozen-lockfile --ignore-scripts
-pnpm test
-node scripts/ci-metadata-check.mjs
-cd runtime
-cargo fmt --all --check
-cargo clippy --locked --all-targets --features test-fixtures -- -D warnings
-cargo clippy --locked --all-targets --features test-fixtures --target x86_64-pc-windows-msvc -- -D warnings
-cargo test --locked --all-targets --features test-fixtures
+pnpm verify                 # 完整：依赖、Node 测试、元数据、fmt、CI 同款 clippy、Windows 交叉 clippy、cargo test
+pnpm verify --quick         # 除完整 cargo test 外的全部步骤
+pnpm verify --test <name>   # 只跑 runtime/tests/<name>.rs；可与 --quick 组合
 ```
 
+各步骤的实际命令见 `node scripts/verify-local.mjs --help`；按序执行，首个失败即退出。
 Windows 交叉 clippy 只在本地运行，不链接、不执行，用于保持 Windows 兼容代码可编译。
-缺少目标标准库时先运行 `rustup target add x86_64-pc-windows-msvc`。
+缺少目标标准库时该步骤会提示跳过，先运行 `rustup target add x86_64-pc-windows-msvc`。
 
 安装或发行变更还须执行相关原生分发测试。
 PR 事件只运行 Linux 矩阵；main push、merge group、手动运行与 release 构建

@@ -328,13 +328,11 @@ The private root Node workspace contains only repository verification tooling.
 
 ```sh
 pnpm install --frozen-lockfile --ignore-scripts
-pnpm test
-node scripts/ci-metadata-check.mjs
-cd runtime
-cargo fmt --all --check
-cargo clippy --locked --all-targets --features test-fixtures -- -D warnings
-cargo test --locked --all-targets --features test-fixtures
+pnpm verify          # repository tests, metadata, fmt, clippy and cargo test in order
+pnpm verify --quick  # everything except the full cargo test run
 ```
+
+`node scripts/verify-local.mjs --help` lists each step's exact command.
 
 The [Release workflow](.github/workflows/release-prepare.yml) runs from `main` after
 an explicit dispatch with a stable version. GitHub-hosted standard Linux x64
