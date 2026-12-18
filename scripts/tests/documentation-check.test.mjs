@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { checkDocumentation, headingIds } from '../documentation-check.mjs';
+import { checkDocumentation, headingIds, repositoryFiles } from '../documentation-check.mjs';
 
 test('checks repository and extensionless Wiki targets and real anchors', () => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'specgit-docs-'));
@@ -33,6 +34,34 @@ test('change fragment links resolve from the repository root like CHANGELOG.md',
     assert.equal(checkDocumentation(root, ['REFERENCE.md', 'changes/12.md', 'changes/README.md']), 3);
     writeFileSync(path.join(root, 'changes/12.md'), '- Change. See [claim](../REFERENCE.md#claim). (#12)\n');
     assert.throws(() => checkDocumentation(root, ['REFERENCE.md', 'changes/12.md']), /changes\/12\.md: missing target/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('anchor-only links in change fragments resolve against CHANGELOG.md', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'specgit-docs-'));
+  try {
+    mkdirSync(path.join(root, 'changes'));
+    writeFileSync(path.join(root, 'CHANGELOG.md'), '# Unreleased\n\n# 1.2.0\n\n- Old. (#1)\n');
+    writeFileSync(path.join(root, 'changes/12.md'), '- Change since [1.2.0](#120). (#12)\n');
+    assert.equal(checkDocumentation(root, ['CHANGELOG.md', 'changes/12.md']), 2);
+    writeFileSync(path.join(root, 'changes/12.md'), '- Change since [1.1.0](#110). (#12)\n');
+    assert.throws(() => checkDocumentation(root, ['CHANGELOG.md', 'changes/12.md']), /changes\/12\.md: missing anchor #110/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('repository files skip tracked paths deleted from the working tree', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'specgit-docs-'));
+  try {
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd: root, stdio: 'pipe' });
+    git('init', '-q');
+    mkdirSync(path.join(root, 'changes'));
+    writeFileSync(path.join(root, 'CHANGELOG.md'), '# Unreleased\n');
+    writeFileSync(path.join(root, 'changes/12.md'), '- Change. (#12)\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'init');
+    rmSync(path.join(root, 'changes/12.md'));
+    assert.deepEqual(repositoryFiles(root), ['CHANGELOG.md']);
+    assert.equal(checkDocumentation(root, repositoryFiles(root)), 1);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
