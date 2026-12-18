@@ -348,6 +348,11 @@ const PROCESS_LAUNCHERS: &[&[&str]] = &[
     &["libc", "posix_spawnp"],
     &["libc", "system"],
     &["libc", "popen"],
+    // Platform-specific variants: macOS execvP and forkpty, Linux execveat and clone.
+    &["libc", "execvP"],
+    &["libc", "execveat"],
+    &["libc", "forkpty"],
+    &["libc", "clone"],
     &[
         "windows_sys",
         "Win32",
@@ -390,6 +395,7 @@ const PROCESS_LAUNCHERS: &[&[&str]] = &[
         "Threading",
         "CreateProcessWithTokenW",
     ],
+    &["windows_sys", "Win32", "System", "Threading", "WinExec"],
 ];
 
 #[derive(Default)]
@@ -447,6 +453,17 @@ impl ProcessLaunches {
             let TokenTree::Ident(root) = token else {
                 continue;
             };
+            // A `use` inside macro tokens still binds aliases for later paths.
+            if root == "use"
+                && let Some(end) = tokens[index..]
+                    .iter()
+                    .position(|token| matches!(token, TokenTree::Punct(p) if p.as_char() == ';'))
+                && let Ok(item) = syn::parse2::<syn::ItemUse>(
+                    tokens[index..=index + end].iter().cloned().collect(),
+                )
+            {
+                self.import(&item.tree, &mut Vec::new());
+            }
             // Skip continuation segments of a path, but not a root after a
             // leading `::` such as `::std::process::Command`, including one
             // that follows a keyword (`return ::std`, `&mut ::tokio`).
@@ -481,12 +498,17 @@ impl ProcessLaunches {
             }
             let mut next = Vec::new();
             for current in &frontier {
-                let Some(targets) = current.first().and_then(|root| self.aliases.get(root)) else {
+                // `self::process::Command` and `super::process::Command` name an
+                // import of the enclosing module, so look the alias up past them.
+                let local = &current[current
+                    .iter()
+                    .take_while(|segment| matches!(segment.as_str(), "self" | "super"))
+                    .count()..];
+                let Some(targets) = local.first().and_then(|root| self.aliases.get(root)) else {
                     continue;
                 };
                 for target in targets {
-                    let expanded: Vec<String> =
-                        target.iter().chain(&current[1..]).cloned().collect();
+                    let expanded: Vec<String> = target.iter().chain(&local[1..]).cloned().collect();
                     if !resolved.contains(&expanded) {
                         resolved.push(expanded.clone());
                         next.push(expanded);
@@ -1113,6 +1135,26 @@ fn process_launch_scanner_resolves_imports_aliases_and_macros() {
         (
             "use windows_sys::Win32::System::Threading::{CreateProcessW, WaitForSingleObject};",
             "windows_sys::Win32::System::Threading::CreateProcessW",
+        ),
+        (
+            "fn f() { unsafe { windows_sys::Win32::System::Threading::WinExec(line, 0); } }",
+            "windows_sys::Win32::System::Threading::WinExec",
+        ),
+        (
+            "fn f() { unsafe { libc::execvP(program, path, argv); } }",
+            "libc::execvP",
+        ),
+        (
+            r#"mod a { use std::process; fn f() { self::process::Command::new("git"); } }"#,
+            "std::process::Command::new",
+        ),
+        (
+            r#"use std::process; mod a { fn f() { super::process::Command::new("git"); } }"#,
+            "std::process::Command::new",
+        ),
+        (
+            r#"m! { use std::process as host; fn f() { host::Command::new("git"); } }"#,
+            "std::process::Command::new",
         ),
     ] {
         assert!(
