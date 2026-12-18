@@ -113,7 +113,8 @@ function fragmentProblem(number, text) {
 }
 
 // Reads changes/: returns the valid fragments in ascending Issue order and one
-// failure per file that is misnamed or malformed. A missing directory has no fragments.
+// failure per file that is misnamed or malformed. A missing directory has no fragments;
+// dot files (.DS_Store, editor swap files) are local clutter, never fragments.
 export function readChangeFragments(root) {
   let names;
   try {
@@ -126,7 +127,7 @@ export function readChangeFragments(root) {
   const failures = [];
   for (const entry of names) {
     const file = `${fragmentDirectory}/${entry.name}`;
-    if (entry.name === 'README.md' && entry.isFile()) continue;
+    if ((entry.name === 'README.md' && entry.isFile()) || entry.name.startsWith('.')) continue;
     const match = entry.name.match(/^([1-9]\d*)\.md$/);
     if (!match || !entry.isFile()) {
       failures.push(`${file}: a change fragment must be a file named <Issue number>.md`);

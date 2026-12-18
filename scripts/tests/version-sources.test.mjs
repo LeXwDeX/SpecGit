@@ -8,8 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { checkChangeFragments, checkVersionSources, readVersionSources, versionFiles, versionSources } from '../version-sources.mjs';
 
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
+// Pending change fragments are left out: each test owns changes/ in its copy and replaces them.
 const trackedFiles = [...new Set(execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { cwd: repositoryRoot, encoding: 'utf8' })
-  .split('\0').filter(Boolean))].filter(file => existsSync(path.join(repositoryRoot, file)));
+  .split('\0').filter(Boolean))].filter(file => existsSync(path.join(repositoryRoot, file)) && !/^changes\/(?!README\.md$)/.test(file));
 const currentVersion = checkVersionSources(repositoryRoot);
 const entry = '- Test entry released by the version bump. (#7)';
 const laterEntry = '- Later entry. (#12)\n- **Compatibility changes.**\n  - Later compatibility note. (#12)';
@@ -172,6 +173,8 @@ test('the check names each misnamed or malformed fragment and a non-empty Unrele
     writeFragments(root, { '7.md': `${entry}\n`, [name]: text });
     assert.throws(() => checkChangeFragments(root), pattern, name);
   }
+  writeFragments(root, { '7.md': `${entry}\n`, '.DS_Store': 'x', '.7.md.swp': 'x' });
+  assert.equal(checkChangeFragments(root), 1, 'dot files are ignored');
   mkdirSync(path.join(root, 'changes/16.md'));
   assert.throws(() => checkChangeFragments(root), /changes\/16\.md: a change fragment must be a file named/);
   writeFragments(root, {});
