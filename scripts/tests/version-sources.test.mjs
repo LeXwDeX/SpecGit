@@ -104,6 +104,13 @@ test('a location that does not match, a bad version or an empty release writes n
   for (const version of ['9.9', '09.9.9', '9.9.9-rc.1', 'v9.9.9', '0.0.1']) {
     assert.equal(bump(root, version).status, 1, version);
   }
+  // A section already written for the new version must not leave the Unreleased entries out.
+  writeFileSync(path.join(root, 'CHANGELOG.md'), before.get('CHANGELOG.md').replace(`# ${currentVersion}\n`, `# 9.9.9\n\n- Manual entry.\n\n# ${currentVersion}\n`));
+  const prepared = snapshot(root);
+  const stranded = bump(root, '9.9.9');
+  assert.equal(stranded.status, 1);
+  assert.match(stranded.stderr, /"# 9\.9\.9" already exists while "# Unreleased" still has entries/);
+  assert.deepEqual(changedFiles(prepared, root), []);
   writeFileSync(path.join(root, 'CHANGELOG.md'), before.get('CHANGELOG.md').replace(`${entry}\n`, ''));
   const empty = bump(root, '9.9.9');
   assert.equal(empty.status, 1);

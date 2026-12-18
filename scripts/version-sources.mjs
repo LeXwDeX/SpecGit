@@ -84,15 +84,25 @@ export function checkVersionSources(root) {
 }
 
 // Moves the entries under "# Unreleased" to a new "# <version>" heading and keeps
-// an empty "# Unreleased". An existing heading for the version leaves the file unchanged.
-export function releaseChangelog(text, version) {
-  if (headingPattern(version).test(text)) return text;
+// an empty "# Unreleased". An existing heading for the current version leaves the file
+// unchanged; one for a new version is refused while "# Unreleased" still has entries,
+// which the release would otherwise leave out.
+export function releaseChangelog(text, version, current = version) {
   const unreleased = [...text.matchAll(/^# Unreleased\n/gm)];
+  const body = () => {
+    const bodyStart = unreleased[0].index + unreleased[0][0].length;
+    const next = text.slice(bodyStart).search(/^# /m);
+    const bodyEnd = next === -1 ? text.length : bodyStart + next;
+    return { bodyStart, bodyEnd, entries: text.slice(bodyStart, bodyEnd).trim() };
+  };
+  if (headingPattern(version).test(text)) {
+    if (version !== current && unreleased.length === 1 && body().entries) {
+      throw new Error(`${changelogFile}: "# ${version}" already exists while "# Unreleased" still has entries; move them under it first`);
+    }
+    return text;
+  }
   if (unreleased.length !== 1) throw new Error(`${changelogFile}: "# Unreleased" must appear exactly once, found ${unreleased.length}`);
-  const bodyStart = unreleased[0].index + unreleased[0][0].length;
-  const next = text.slice(bodyStart).search(/^# /m);
-  const bodyEnd = next === -1 ? text.length : bodyStart + next;
-  const entries = text.slice(bodyStart, bodyEnd).trim();
+  const { bodyStart, bodyEnd, entries } = body();
   if (!entries) throw new Error(`${changelogFile}: "# Unreleased" has no entries to release as ${version}`);
   const rest = text.slice(bodyEnd);
   return `${text.slice(0, bodyStart)}\n# ${version}\n\n${entries}\n${rest ? `\n${rest}` : ''}`;
@@ -109,13 +119,17 @@ export function planVersionBump(root, version) {
   };
   const failures = [];
   const next = new Map();
+  let current;
   for (const source of versionSources) {
     try {
       const text = next.get(source.file) ?? read(source.file);
-      const { version: current, start, end } = locate(text, source);
-      // A lower version would release behind an existing section or reuse a published one.
-      if (source.file === referenceSource && compareVersions(version, current) < 0) {
-        failures.push(`${referenceSource}: ${version} is lower than the current version ${current}`);
+      const { version: found, start, end } = locate(text, source);
+      if (source.file === referenceSource) {
+        current = found;
+        // A lower version would release behind an existing section or reuse a published one.
+        if (compareVersions(version, current) < 0) {
+          failures.push(`${referenceSource}: ${version} is lower than the current version ${current}`);
+        }
       }
       next.set(source.file, text.slice(0, start) + version + text.slice(end));
     } catch (error) {
@@ -123,7 +137,7 @@ export function planVersionBump(root, version) {
     }
   }
   try {
-    next.set(changelogFile, releaseChangelog(read(changelogFile), version));
+    next.set(changelogFile, releaseChangelog(read(changelogFile), version, current));
   } catch (error) {
     failures.push(error.code === 'ENOENT' ? `${changelogFile}: missing file` : error.message);
   }
