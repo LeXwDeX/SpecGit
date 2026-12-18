@@ -366,7 +366,8 @@ dependency graph, zero layer violations, read-only forge access limited to
 (closing references and review threads), command builders
 (`std::process::Command`, `tokio::process::Command`, `CommandExt`) named
 only in the `process` component, and passing public API compatibility
-checks. Release qualification must also pass on Linux x64 and macOS arm64. These checks do not claim that all technical debt is absent.
+checks. Release qualification must also pass on Linux x64 and macOS arm64.
+These checks do not claim that all technical debt is absent.
 
 For documentation-only edits, review this page and run:
 
