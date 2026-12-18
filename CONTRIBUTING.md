@@ -2,7 +2,8 @@
 
 Create or select an Issue with Why, Scope, Approach and Acceptance before tracked
 implementation. Preserve its native closing reference in the PR, target main and
-use Conventional Commit prefixes.
+use Conventional Commit prefixes. Record user-facing changes in a
+[change fragment](changes/README.md) `changes/<Issue>.md`, not in CHANGELOG.md.
 
 For documentation follow the [documentation short path](docs/ci-scope.md#documentation-short-path).
 For product changes follow [runtime development](runtime/README.md),

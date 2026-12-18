@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse } from 'yaml';
 import { checkRepositoryDocumentation } from './documentation-check.mjs';
-import { checkVersionSources } from './version-sources.mjs';
+import { checkChangeFragments, checkVersionSources } from './version-sources.mjs';
 
 const retiredEntryPoints = ['src/index.ts', 'bin/specgit.js', 'build.js', 'vitest.config.ts', 'spec_git/policy.yaml', '.github/workflows/specgit-accept.yml', '.github/workflows/specgit-complete.yml', '.github/workflows/rc-verify.yml'];
 // The v1 global integration registered this hook command in .opencode/hooks.json
@@ -53,6 +53,8 @@ function main() {
   checkRepositoryMetadata(root);
   // Every location listed in version-sources.mjs must carry the runtime/Cargo.toml version.
   checkVersionSources(root);
+  // New CHANGELOG entries live in changes/<Issue>.md until a version bump merges them.
+  checkChangeFragments(root);
   const documentCount = checkRepositoryDocumentation(root);
   // Market package artifacts share this entry point so every metadata job run covers them.
   const marketplace = spawnSync(process.execPath, [path.join(root, 'scripts/plugin-market-check.mjs')], { stdio: 'inherit' });

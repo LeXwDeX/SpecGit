@@ -2,7 +2,8 @@
 
 Entries describe their named versions. Historical commands, packaging and runner
 choices are not current instructions; see the [native reference](runtime/REFERENCE.md)
-and [release procedure](runtime/distribution/README.md).
+and [release procedure](runtime/distribution/README.md). New entries are written as
+[change fragments](changes/README.md) and merged here when a version is released.
 
 # Unreleased
 

@@ -48,7 +48,9 @@ export function checkDocumentation(root, files) {
       else if (wiki) link = `/docs/wiki/${wiki[1] || 'Home'}`;
       else if (/^[a-z][a-z\d+.-]*:/i.test(link) || link.startsWith('//')) continue;
       const [pathname, fragment] = link.split('#');
-      let target = pathname ? (pathname.startsWith('/') ? pathname.slice(1) : path.join(path.dirname(file), pathname)) : file;
+      // Change fragments are copied into CHANGELOG.md, so their links resolve from the root.
+      const base = /^changes\/[1-9]\d*\.md$/.test(file) ? '' : path.dirname(file);
+      let target = pathname ? (pathname.startsWith('/') ? pathname.slice(1) : path.join(base, pathname)) : file;
       target = decodeURIComponent(target);
       if (!repository && (file.startsWith('docs/wiki/') || wiki) && !path.extname(target)) target += '.md';
       const absolute = path.resolve(root, target);

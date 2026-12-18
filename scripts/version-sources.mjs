@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 // Single list of every tracked location that carries the current product version.
@@ -24,9 +24,11 @@ export const versionSources = [
   rule('site/index.html', 'release pill', String.raw`^ *vVERSION · Signed native release$`),
   rule('site/zh/index.html', 'release pill', String.raw`^ *vVERSION · 签名原生发行版$`),
 ];
-// CHANGELOG.md is checked for a "# <version>" heading and rewritten by moving the
-// "# Unreleased" entries under a new heading, so it is not a pattern rule.
+// CHANGELOG.md is checked for a "# <version>" heading and rewritten by merging the
+// change fragments under a new heading, so it is not a pattern rule.
 export const changelogFile = 'CHANGELOG.md';
+// Each PR records its changes in changes/<Issue>.md; the bump merges them into CHANGELOG.md.
+export const fragmentDirectory = 'changes';
 export const versionFiles = [...new Set([...versionSources.map(source => source.file), changelogFile])].sort();
 
 export const isStableVersion = value => /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(value);
@@ -83,33 +85,94 @@ export function checkVersionSources(root) {
   return version;
 }
 
-// Moves the entries under "# Unreleased" to a new "# <version>" heading and keeps
-// an empty "# Unreleased". An existing heading for the current version leaves the file
-// unchanged; one for a new version is refused while "# Unreleased" still has entries,
-// which the release would otherwise leave out.
-export function releaseChangelog(text, version, current = version) {
+// Locates the single "# Unreleased" section; new entries are written as fragments, so it stays empty.
+function unreleasedSection(text) {
   const unreleased = [...text.matchAll(/^# Unreleased\n/gm)];
-  const body = () => {
-    const bodyStart = unreleased[0].index + unreleased[0][0].length;
-    const next = text.slice(bodyStart).search(/^# /m);
-    const bodyEnd = next === -1 ? text.length : bodyStart + next;
-    return { bodyStart, bodyEnd, entries: text.slice(bodyStart, bodyEnd).trim() };
-  };
+  if (unreleased.length !== 1) throw new Error(`${changelogFile}: "# Unreleased" must appear exactly once, found ${unreleased.length}`);
+  const bodyStart = unreleased[0].index + unreleased[0][0].length;
+  const next = text.slice(bodyStart).search(/^# /m);
+  const bodyEnd = next === -1 ? text.length : bodyStart + next;
+  if (text.slice(bodyStart, bodyEnd).trim()) {
+    throw new Error(`${changelogFile}: "# Unreleased" must be empty; write new entries to ${fragmentDirectory}/<Issue>.md`);
+  }
+  return { bodyStart, bodyEnd };
+}
+
+// A fragment is the CHANGELOG list text of one Issue: top-level "- " items with
+// indented sub-items, no headings or blank lines, citing its own Issue as "(#<number>)".
+function fragmentProblem(number, text) {
+  const body = text.replace(/\r\n/g, '\n').trim();
+  if (!body) return 'is empty';
+  const lines = body.split('\n');
+  if (lines.some(line => /^ {0,3}#{1,6}(?:\s|$)/.test(line))) return 'must not contain a "#" heading';
+  if (lines.some(line => !line.trim())) return 'must not contain blank lines; they would split the release list';
+  if (!lines[0].startsWith('- ')) return 'must start with a top-level "- " list item';
+  if (lines.some(line => !line.startsWith('- ') && !/^\s/.test(line))) return 'must hold only "- " list items and indented sub-items';
+  if (!body.includes(`(#${number})`)) return `must cite its Issue as "(#${number})"`;
+  return null;
+}
+
+// Reads changes/: returns the valid fragments in ascending Issue order and one
+// failure per file that is misnamed or malformed. A missing directory has no fragments;
+// dot files (.DS_Store, editor swap files) are local clutter, never fragments.
+export function readChangeFragments(root) {
+  let names;
+  try {
+    names = readdirSync(path.join(root, fragmentDirectory), { withFileTypes: true });
+  } catch (error) {
+    if (error.code === 'ENOENT') return { fragments: [], failures: [] };
+    throw error;
+  }
+  const fragments = [];
+  const failures = [];
+  for (const entry of names) {
+    const file = `${fragmentDirectory}/${entry.name}`;
+    if ((entry.name === 'README.md' && entry.isFile()) || entry.name.startsWith('.')) continue;
+    const match = entry.name.match(/^([1-9]\d*)\.md$/);
+    if (!match || !entry.isFile()) {
+      failures.push(`${file}: a change fragment must be a file named <Issue number>.md`);
+      continue;
+    }
+    const text = readFileSync(path.join(root, file), 'utf8');
+    const problem = fragmentProblem(match[1], text);
+    if (problem) failures.push(`${file}: ${problem}`);
+    else fragments.push({ file, number: Number(match[1]), text: text.replace(/\r\n/g, '\n').trim() });
+  }
+  fragments.sort((a, b) => a.number - b.number);
+  return { fragments, failures };
+}
+
+// Throws one error naming every malformed fragment and a non-empty "# Unreleased".
+export function checkChangeFragments(root) {
+  const { fragments, failures } = readChangeFragments(root);
+  try {
+    unreleasedSection(readFileSync(path.join(root, changelogFile), 'utf8'));
+  } catch (error) {
+    failures.push(error.code === 'ENOENT' ? `${changelogFile}: missing file` : error.message);
+  }
+  if (failures.length) throw new Error(`Change fragments are invalid (see ${fragmentDirectory}/README.md):\n${failures.join('\n')}`);
+  return fragments.length;
+}
+
+// Merges the fragments, in ascending Issue order, under a new "# <version>" heading
+// after the empty "# Unreleased". An existing heading for the current version leaves the
+// file unchanged; one for a new version is refused while fragments remain, which the
+// release would otherwise leave out.
+export function releaseChangelog(text, version, fragments, current = version) {
   if (headingPattern(version).test(text)) {
-    if (version !== current && unreleased.length === 1 && body().entries) {
-      throw new Error(`${changelogFile}: "# ${version}" already exists while "# Unreleased" still has entries; move them under it first`);
+    if (version !== current && fragments.length) {
+      throw new Error(`${changelogFile}: "# ${version}" already exists while ${fragmentDirectory}/ still holds ${fragments.map(fragment => fragment.file).join(', ')}; merge them under it first`);
     }
     return text;
   }
-  if (unreleased.length !== 1) throw new Error(`${changelogFile}: "# Unreleased" must appear exactly once, found ${unreleased.length}`);
-  const { bodyStart, bodyEnd, entries } = body();
-  if (!entries) throw new Error(`${changelogFile}: "# Unreleased" has no entries to release as ${version}`);
+  const { bodyStart, bodyEnd } = unreleasedSection(text);
+  if (!fragments.length) throw new Error(`${fragmentDirectory}/: no change fragments to release as ${version}`);
   const rest = text.slice(bodyEnd);
-  return `${text.slice(0, bodyStart)}\n# ${version}\n\n${entries}\n${rest ? `\n${rest}` : ''}`;
+  return `${text.slice(0, bodyStart)}\n# ${version}\n\n${fragments.map(fragment => fragment.text).join('\n')}\n${rest ? `\n${rest}` : ''}`;
 }
 
 // Computes every rewrite before anything is written; throws if any location fails.
-// Returns the changed files and their new contents.
+// Returns the changed files and their new contents, then the released fragments to remove.
 export function planVersionBump(root, version) {
   if (!isStableVersion(version)) throw new Error(`Not a stable x.y.z version: ${version}`);
   const contents = new Map();
@@ -136,15 +199,27 @@ export function planVersionBump(root, version) {
       failures.push(error.code === 'ENOENT' ? `${source.file}: missing file` : error.message);
     }
   }
+  const { fragments, failures: fragmentFailures } = readChangeFragments(root);
+  failures.push(...fragmentFailures);
+  let released = [];
   try {
-    next.set(changelogFile, releaseChangelog(read(changelogFile), version, current));
+    const changelog = read(changelogFile);
+    const text = releaseChangelog(changelog, version, fragments, current);
+    next.set(changelogFile, text);
+    if (text !== changelog) released = fragments;
   } catch (error) {
     failures.push(error.code === 'ENOENT' ? `${changelogFile}: missing file` : error.message);
   }
   if (failures.length) throw new Error(`Version bump to ${version} aborted; no file was written:\n${failures.join('\n')}`);
-  return [...next].filter(([file, text]) => text !== read(file)).map(([file, text]) => ({ file, text }));
+  return [
+    ...[...next].filter(([file, text]) => text !== read(file)).map(([file, text]) => ({ file, text })),
+    ...released.map(({ file }) => ({ file, remove: true })),
+  ];
 }
 
 export function writeVersionBump(root, changes) {
-  for (const { file, text } of changes) writeFileSync(path.join(root, file), text);
+  for (const { file, text, remove } of changes) {
+    if (remove) rmSync(path.join(root, file));
+    else writeFileSync(path.join(root, file), text);
+  }
 }

@@ -7,7 +7,9 @@ current version references and complete specification templates. Immutable exter
 historical links are retained as citations; this offline check does not claim their
 remote availability.
 `version-sources.mjs` lists every version location; the metadata check requires them to
-match `runtime/Cargo.toml`, and `bump-version.mjs <x.y.z> [--dry-run]` rewrites them all.
+match `runtime/Cargo.toml`, and `bump-version.mjs <x.y.z> [--dry-run]` rewrites them all and
+merges the `changes/<Issue>.md` fragments into CHANGELOG.md. The metadata check also validates
+the fragments and requires an empty `# Unreleased` section.
 `tests/` covers repository workflow security and fail-closed scope selection.
 
 Run `pnpm install --frozen-lockfile --ignore-scripts`, then `pnpm test` and

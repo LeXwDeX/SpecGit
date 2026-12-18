@@ -26,7 +26,9 @@ function metadataPath(file) {
     || file.split('/').some((part) => part === '.' || part === '..' || part === '')) return false;
   // site/ is the static Pages source: never compiled or shipped. Its Node
   // contract tests and the Pages workflow stay product inputs.
+  // changes/ holds CHANGELOG fragments (changes/<Issue>.md) and their README.
   return METADATA_FILES.has(file) || /^docs\/.+\.md$/.test(file) || /^site\/./.test(file)
+    || /^changes\/(?:[1-9]\d*|README)\.md$/.test(file)
     || /^\.github\/ISSUE_TEMPLATE\/[^/]+\.(?:md|ya?ml)$/.test(file)
     || file === '.github/PULL_REQUEST_TEMPLATE.md';
 }

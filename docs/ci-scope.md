@@ -12,6 +12,8 @@ guidance, review the relevant content and run `node scripts/ci-metadata-check.mj
 with `pnpm install --frozen-lockfile --ignore-scripts` if needed. No Rust rebuild
 is required for a documentation-only change.
 
+Change fragments `changes/<Issue>.md` and `changes/README.md` take the short path too.
+
 The static GitHub Pages sources under `site/` also take the short path: they are
 neither compiled nor shipped with the runtime. Their contract tests in
 `scripts/tests/site.test.mjs` run in `Native repository contracts`, which runs on

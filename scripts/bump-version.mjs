@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Rewrites every version location listed in version-sources.mjs and releases the
-// CHANGELOG "# Unreleased" entries. Nothing is written unless every location matches.
+// Rewrites every version location listed in version-sources.mjs and merges the
+// changes/<Issue>.md fragments into CHANGELOG.md, removing them. Nothing is written
+// or removed unless every location and fragment is valid.
 import { realpathSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -39,7 +40,11 @@ function main() {
   }
   const dryRun = values['dry-run'] === true;
   if (!dryRun) writeVersionBump(root, changes);
-  process.stdout.write(`${dryRun ? 'Would update' : 'Updated'} ${changes.length} files to ${version}:\n${changes.map(change => `  ${change.file}`).join('\n')}\n`);
+  const updated = changes.filter(change => !change.remove);
+  const removed = changes.filter(change => change.remove);
+  const list = items => items.map(change => `  ${change.file}\n`).join('');
+  process.stdout.write(`${dryRun ? 'Would update' : 'Updated'} ${updated.length} files to ${version}:\n${list(updated)}`);
+  if (removed.length) process.stdout.write(`${dryRun ? 'Would remove' : 'Removed'} ${removed.length} released change fragments:\n${list(removed)}`);
 }
 
 const entry = process.argv[1] && realpathSync(process.argv[1]);
