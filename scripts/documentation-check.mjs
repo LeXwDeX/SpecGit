@@ -85,9 +85,8 @@ export function checkRepositoryDocumentation(root) {
   const read = file => readFileSync(path.join(root, file), 'utf8');
   const version = JSON.parse(read('package.json')).version;
   const guidance = read('AGENTS.md');
-  const entry = read('runtime/assets/prompts/host-entry.md').trim();
-  checkStableEntry(guidance, [entry, read('runtime/tests/fixtures/host-entry-2.13.md')]);
-  assert(!guidance.includes('<!-- specgit:v2:start -->'), 'Legacy generated guidance must be migrated');
+  // This source repository does not use its own SpecGit integration; keep generated blocks out of its guidance.
+  for (const marker of ['<!-- specgit:project:v2:', '<!-- specgit:v2:']) assert(!guidance.includes(marker), `AGENTS.md must not contain a generated SpecGit block (${marker})`);
   assert(read('CHANGELOG.md').includes(`# ${version}\n`), 'Current version missing from changelog');
   assert(read('.github/workflows/release-prepare.yml').includes(`default: ${version}\n`), 'Release default version drift');
   for (const file of ['bug_report.md', 'feature_request.md']) {

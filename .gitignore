@@ -158,7 +158,7 @@ opencode.json
 # Serena
 .serena/
 
-# SpecGit generated assets (never tracked; see .git/info/exclude for the managed block)
+# SpecGit generated assets: never tracked if a contributor runs `specgit init` locally
 /.specgit.yaml
 /.agents/skills/specgit-native/SKILL.md
 /.claude/skills/specgit-native/SKILL.md
