@@ -51,10 +51,11 @@ jobs: Linux x64 and macOS arm64. CI and release builds no longer run on Windows,
 and no Windows package is published. The source keeps its Windows compatibility
 code, but it receives no Windows integration testing.
 
-To keep that code compiling, local product verification also runs a Windows
-cross-target lint before pushing:
+To keep that code compiling, local product verification (`pnpm verify` or
+`pnpm verify --quick`) also runs a Windows cross-target lint before pushing:
 `cargo clippy --locked --all-targets --features test-fixtures --target x86_64-pc-windows-msvc -- -D warnings`
-(install the target once with `rustup target add x86_64-pc-windows-msvc`). It type-checks
+(install the target once with `rustup target add x86_64-pc-windows-msvc`; without it
+`pnpm verify` skips this step with a notice). It type-checks
 and lints only, without linking or running. This check is local only; GitHub Actions does not run it.
 
 Host load probes are local only. `runtime/scripts/host-load-probe.py` starts real

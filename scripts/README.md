@@ -9,5 +9,7 @@ remote availability.
 `tests/` covers repository workflow security and fail-closed scope selection.
 
 Run `pnpm install --frozen-lockfile --ignore-scripts`, then `pnpm test` and
-`node scripts/ci-metadata-check.mjs`. Native product scripts live in
+`node scripts/ci-metadata-check.mjs`. `verify-local.mjs` (`pnpm verify`, see `--help`) runs
+these and the native fmt, clippy and test checks in order as one local entry; its
+test keeps the lint arguments identical to the CI lint phase. Native product scripts live in
 `runtime/scripts/` and release tooling in `runtime/distribution/`.
