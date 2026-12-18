@@ -13,8 +13,11 @@ gh workflow run release-prepare.yml --ref main -f release_version=2.29.0
 ```
 
 The version must match Cargo and the private development workspace. Before dispatch,
-merge a `# <version>` section in [CHANGELOG.md](../../CHANGELOG.md) with the user-facing
-changes and compatibility notes. The publisher renders the Release body from
+merge a change made with `node scripts/bump-version.mjs <version>` (`--dry-run` lists the files):
+it updates every version location listed in `scripts/version-sources.mjs` and moves the
+`# Unreleased` entries of [CHANGELOG.md](../../CHANGELOG.md) under a new `# <version>`
+section, which must hold the user-facing changes and compatibility notes. The publisher
+renders the Release body from
 [the Release template](../../.github/RELEASE_TEMPLATE.md) and that section, with tag-pinned
 installation, maintenance and migration links. The version check in each build job renders
 the notes first: a missing or empty section, a missing previous version or a malformed or
